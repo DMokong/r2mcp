@@ -35,6 +35,17 @@ describe('SPEC-046 R7 strict parser (AC3c)', () => {
     expect(r.value.new_entities[0].confidence).toBe(0.0);
     expect(r.warnings.some(w => w.includes('clamped'))).toBe(true);
   });
+  it.each([
+    ['a json fence', (j: string) => '```json\n' + j + '\n```'],
+    ['a bare fence', (j: string) => '```\n' + j + '\n```\n'],
+    ['an upper-case tag and padding', (j: string) => '\n ```JSON\n' + j + '\n``` \n'],
+  ])('accepts %s around the object (trk-q3t0.7)', (_name, wrap) => {
+    const r = parseExtractionResponse(
+      wrap(JSON.stringify({ matched: [{ canonical_name: 'A', confidence: 1 }], new_entities: [] })),
+    );
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.value.matched[0].canonical_name).toBe('A');
+  });
   it('rejects malformed JSON', () => {
     const r = parseExtractionResponse('{ not json');
     expect(r.ok).toBe(false);

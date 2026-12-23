@@ -5,6 +5,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { parseStage1Response, stage1HaikuFilter } from '../../src/edges/stage1-haiku.js';
 import { parseStage2Response, stage2OpusClassify } from '../../src/edges/stage2-opus.js';
+import {
+  RefusedResponseError,
+  SchemaEnforcementError,
+  TruncatedResponseError,
+} from '../../src/providers/errors.js';
 import type { LLMProvider } from '../../src/providers/types.js';
 
 function provider(responses: string[]): LLMProvider {
@@ -67,5 +72,44 @@ describe('one retry on an unparseable reply (trk-6qd)', () => {
     const r = await stage2OpusClassify(p, pair);
     expect(r.relation).toBe('supports');
     expect(p.complete).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('unfinished replies (trk-q3t0.7)', () => {
+  const failing = (err: Error, then?: string): LLMProvider => {
+    const complete = vi.fn().mockRejectedValueOnce(err);
+    if (then) complete.mockResolvedValueOnce({ response: then, cost_usd: 0.01, latency_ms: 1 });
+    return { name: 'anthropic', concurrencyLimit: 1, complete };
+  };
+  const at = (cost_usd: number, partial?: string) => ({
+    provider: 'anthropic' as const,
+    cost_usd,
+    partial,
+  });
+
+  it('a truncated reply that already holds the answer is still used', async () => {
+    const cut = '{"relation": "supersedes", "confidence": 0.9, "rationale": "B is';
+    const p = failing(new TruncatedResponseError(at(0.03, cut)));
+    const r = await stage2OpusClassify(p, pair);
+    expect(r).toMatchObject({ relation: 'supersedes', confidence: 0.9, cost_usd: 0.03 });
+    expect(p.complete).toHaveBeenCalledTimes(1);
+  });
+  it('a truncated reply without one stays a truncation error, not a parse error', async () => {
+    for (const partial of ['', '{"relation": "supp']) {
+      const p = failing(new TruncatedResponseError(at(0.03, partial)));
+      await expect(stage2OpusClassify(p, pair)).rejects.toBeInstanceOf(TruncatedResponseError);
+      expect(p.complete).toHaveBeenCalledTimes(1);
+    }
+  });
+  it('a refusal is not sent again', async () => {
+    const p = failing(new RefusedResponseError(at(0)), 'YES — x');
+    await expect(stage1HaikuFilter(p, pair)).rejects.toBeInstanceOf(RefusedResponseError);
+    expect(p.complete).toHaveBeenCalledTimes(1);
+  });
+  it('a schema failure is retried and its cost counted', async () => {
+    const p = failing(new SchemaEnforcementError(at(0.02)), 'YES — x');
+    const r = await stage1HaikuFilter(p, pair);
+    expect(r.pass).toBe(true);
+    expect(r.cost_usd).toBeCloseTo(0.03, 8);
   });
 });

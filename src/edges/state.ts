@@ -2,14 +2,25 @@ import { createHash } from 'node:crypto';
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import type { CompletionFailure, CompletionFailureCounts } from '../completion-failures.js';
 
 export interface StageRecord {
   run_id: string;
   pair_hash: string;
-  stage: 'haiku_pass' | 'haiku_skip' | 'opus_complete' | 'cap_reached' | 'rejection_skip';
+  stage:
+    | 'haiku_pass'
+    | 'haiku_skip'
+    | 'opus_complete'
+    | 'cap_reached'
+    | 'rejection_skip'
+    /** The model declined the pair; asking again would not change that. */
+    | 'refused'
+    /** The reply was cut off or malformed; a resume tries the pair again. */
+    | 'completion_failed';
   timestamp: string;
   cost_usd?: number;
   edge_id?: string;
+  failure?: CompletionFailure;
 }
 
 const TERMINAL_STAGES: ReadonlySet<StageRecord['stage']> = new Set([
@@ -17,6 +28,7 @@ const TERMINAL_STAGES: ReadonlySet<StageRecord['stage']> = new Set([
   'haiku_skip',
   'cap_reached',
   'rejection_skip',
+  'refused',
 ]);
 
 export function pairHash(idA: string, idB: string): string {
@@ -86,6 +98,8 @@ export interface RunSummary {
   edges_written: number;
   total_cost_usd: number;
   hit_cost_cap: boolean;
+  /** Pairs skipped because the model did not finish its reply, by reason. */
+  completion_failures?: CompletionFailureCounts;
   error?: string;
   /** Active LLM provider (D.R3, surfaces in run summary). */
   provider?: string;

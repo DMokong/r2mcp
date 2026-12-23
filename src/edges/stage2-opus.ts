@@ -1,6 +1,7 @@
 import type { LLMProvider } from '../providers/types.js';
 import { withLLMCallSpan } from '../telemetry.js';
-import { resolveModelTier } from '../model-tier.js';
+import { stripCodeFence } from '../llm-json.js';
+import { effortFor, resolveModelTier } from '../model-tier.js';
 import { completeAndParse } from './parse-retry.js';
 import type { EdgeRelation } from './types.js';
 
@@ -56,8 +57,9 @@ Avoid "related_to" unless you are sure no stronger relation fits — it is the w
 Reply with a single JSON object: {"relation": <one of the seven>, "confidence": <0..1>, "rationale": "<one sentence>"}`;
 
 // trk-6qd: 256 left no headroom — replies were cut mid-rationale and failed
-// to parse. The rationale is one sentence; 512 costs nothing when unused.
-const STAGE2_MAX_OUTPUT_TOKENS = 512;
+// to parse. Thinking counts too (94-226 tokens measured at medium effort,
+// trk-q3t0.7); headroom costs nothing when unused.
+const STAGE2_MAX_OUTPUT_TOKENS = 8192;
 
 /**
  * AC10: rejection-typed memories are out-of-vocabulary for the `contradicts` relation
@@ -78,12 +80,7 @@ export function parseStage2Response(text: string): {
   confidence: number;
   rationale: string;
 } {
-  // Strip optional ```json fences
-  const cleaned = text
-    .trim()
-    .replace(/^```(?:json)?\s*/, '')
-    .replace(/\s*```\s*$/, '')
-    .trim();
+  const cleaned = stripCodeFence(text);
   let parsed: unknown;
   try {
     parsed = JSON.parse(cleaned);
@@ -132,6 +129,7 @@ export async function stage2OpusClassify(
           system: STAGE2_SYSTEM,
           prompt: userPrompt,
           max_tokens: STAGE2_MAX_OUTPUT_TOKENS,
+          effort: effortFor('classify-edges-stage2'),
         }),
       ),
     parseStage2Response,

@@ -6,7 +6,7 @@ import { asMcpResponse } from '../mcp-response.js';
 import type { ProjectToolContext } from './types.js';
 
 const DESCRIPTION =
-  'Extract structured entities (project / person / tool / decision) from memories. Spawns a subprocess driver that uses LLMProvider (Haiku-class). Inherits cost cap, resumable runs, and candidate pre-filtering from SPEC-043 patterns. Response includes a next_tools[] array of {name, usage, why} suggested follow-ups (may be empty).';
+  'Extract structured entities (project / person / tool / decision) from memories. Runs an LLM in a subprocess, with a cost cap and resumable runs; memories the model declines are skipped and counted in completion_failures. Response includes a next_tools[] array of {name, usage, why} suggested follow-ups (may be empty).';
 
 export function registerExtractEntities(server: McpServer, ctx: ProjectToolContext): void {
   server.tool(

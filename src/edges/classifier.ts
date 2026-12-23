@@ -4,6 +4,8 @@ import type { Stage2Result, MemoryForClassify } from './stage2-opus.js';
 import type { StateStore, RunSummary, RunSummaryWriter } from './state.js';
 import { pairHash } from './state.js';
 import type { EdgeRelation } from './types.js';
+import { noCompletionFailures, type CompletionFailureCounts } from '../completion-failures.js';
+import { CompletionError } from '../providers/errors.js';
 import { Semaphore } from '../providers/semaphore.js';
 
 export interface ClassifierDeps {
@@ -46,10 +48,11 @@ export interface RunOptions {
   sinceDays?: number;
 }
 
-// Conservative pre-call cost estimates per stage (USD).
-// Ground truth lives in AnthropicProvider.priceForTokens; revisit if pricing changes.
-const STAGE1_EST_COST_USD = 0.0005;
-const STAGE2_EST_COST_USD = 0.04;
+// Conservative pre-call cost estimates per stage (USD), for ~700 input tokens
+// plus the measured output with thinking: ~80 on sonnet, ~230 on opus.
+// Ground truth lives in providers/pricing.ts; revisit if pricing changes.
+export const STAGE1_EST_COST_USD = 0.0025;
+export const STAGE2_EST_COST_USD = 0.015;
 
 interface Counters {
   stage1Total: number;
@@ -60,6 +63,7 @@ interface Counters {
   edgesWritten: number;
   totalCost: number;
   hitCap: boolean;
+  failures: CompletionFailureCounts;
 }
 
 export async function runClassifier(opts: RunOptions, deps: ClassifierDeps): Promise<RunSummary> {
@@ -78,6 +82,7 @@ export async function runClassifier(opts: RunOptions, deps: ClassifierDeps): Pro
     edgesWritten: 0,
     totalCost: 0,
     hitCap: false,
+    failures: noCompletionFailures(),
   };
 
   if (opts.dryRun) {
@@ -113,7 +118,11 @@ export async function runClassifier(opts: RunOptions, deps: ClassifierDeps): Pro
   const launch = (cand: CandidatePair) => {
     const task = semaphore.withPermit(() => processPair(cand, opts, deps, counters, terminals));
     inFlight.add(task);
-    void task.finally(() => inFlight.delete(task));
+    // A failed task stays in the set, so the next race/all below rethrows it.
+    task.then(
+      () => inFlight.delete(task),
+      () => {},
+    );
     return task;
   };
 
@@ -147,10 +156,41 @@ export async function runClassifier(opts: RunOptions, deps: ClassifierDeps): Pro
     edges_written: counters.edgesWritten,
     total_cost_usd: counters.totalCost,
     hit_cost_cap: counters.hitCap,
+    completion_failures: counters.failures,
     provider: deps.providerName,
   };
   await deps.summaryWriter.write(summary);
   return summary;
+}
+
+/**
+ * Run one stage for a pair. When the model does not finish its reply (refused,
+ * truncated, schema failure) the pair is recorded and skipped — null — so that
+ * one memory cannot abort the run. Other errors propagate.
+ */
+async function stageOrSkip<T>(
+  call: () => Promise<T>,
+  runId: string,
+  ph: string,
+  deps: ClassifierDeps,
+  counters: Counters,
+): Promise<T | null> {
+  try {
+    return await call();
+  } catch (err) {
+    if (!(err instanceof CompletionError)) throw err;
+    counters.totalCost += err.cost_usd;
+    counters.failures[err.failure]++;
+    await deps.state.append({
+      run_id: runId,
+      pair_hash: ph,
+      stage: err.failure === 'refused' ? 'refused' : 'completion_failed',
+      timestamp: new Date().toISOString(),
+      cost_usd: err.cost_usd,
+      failure: err.failure,
+    });
+    return null;
+  }
 }
 
 async function processPair(
@@ -181,7 +221,9 @@ async function processPair(
   }
 
   counters.stage1Total++;
-  const s1 = await deps.stage1Filter({ from: fromMem, to: toMem });
+  const pair = { from: fromMem, to: toMem };
+  const s1 = await stageOrSkip(() => deps.stage1Filter(pair), opts.runId, ph, deps, counters);
+  if (!s1) return;
   counters.totalCost += s1.cost_usd;
 
   if (!s1.pass) {
@@ -218,7 +260,8 @@ async function processPair(
   }
 
   counters.stage2Total++;
-  const s2 = await deps.stage2Classify({ from: fromMem, to: toMem });
+  const s2 = await stageOrSkip(() => deps.stage2Classify(pair), opts.runId, ph, deps, counters);
+  if (!s2) return;
 
   counters.totalCost += s2.cost_usd;
   counters.stage2Classified++;

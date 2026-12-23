@@ -2,6 +2,7 @@
  * Shared types for the wiki compile step (SPEC-044 Section B).
  */
 
+import type { CompletionFailureCounts } from '../completion-failures.js';
 import type { LLMProvider } from '../providers/types.js';
 
 export type Tier = 'preferences' | 'project-context' | 'conversations';
@@ -52,6 +53,13 @@ export interface CompileFrontmatter {
   topic?: string;
 }
 
+export interface CostMeter {
+  totalCostUsd: number;
+  hitCap: boolean;
+  /** Sections the model did not finish, by reason. */
+  failures?: CompletionFailureCounts;
+}
+
 export interface CompileTierInput {
   tier: Tier;
   memories: MemoryForCompile[];
@@ -60,7 +68,7 @@ export interface CompileTierInput {
   /** If exceeded mid-run, the compile exits gracefully with hit_cost_cap=true. */
   maxCostUsd: number;
   /** Counter shared with the orchestrator so cap is enforced across tiers. */
-  costMeter: { totalCostUsd: number; hitCap: boolean };
+  costMeter: CostMeter;
 }
 
 export interface CompileTopicInput {
@@ -69,7 +77,7 @@ export interface CompileTopicInput {
   provider: LLMProvider;
   runId: string;
   maxCostUsd: number;
-  costMeter: { totalCostUsd: number; hitCap: boolean };
+  costMeter: CostMeter;
 }
 
 export interface CompileSectionResult {
@@ -93,6 +101,8 @@ export interface CompileSummary {
   files_deleted: string[];
   total_cost_usd: number;
   hit_cost_cap: boolean;
+  /** Sections marked `_(synthesis failed: …)_` in the output, by reason. */
+  completion_failures?: CompletionFailureCounts;
   provider: string;
   source_git_sha: string | null;
   /** Path to the manifest written this run. */

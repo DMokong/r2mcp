@@ -1,9 +1,12 @@
-import type {
-  CompleteRequest,
-  CompleteResponse,
-  LLMProvider,
-  LogicalModel,
-  ProviderName,
+import { completionErrorFor } from './errors.js';
+import { priceForTokens } from './pricing.js';
+import {
+  DEFAULT_MAX_TOKENS,
+  type CompleteRequest,
+  type CompleteResponse,
+  type LLMProvider,
+  type LogicalModel,
+  type ProviderName,
 } from './types.js';
 
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
@@ -12,24 +15,36 @@ const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
 // OpenRouter slug. We pick the same family as the AnthropicProvider so cross-
 // provider agreement (D.AC6) measures abstraction quality, not model swap.
 // claw-x1mg: latest generation per tier, verified against OpenRouter's live
-// /api/v1/models registry on 2026-08-09. Keep in lockstep with anthropic.ts —
+// /api/v1/models registry on 2026-12-24. Keep in lockstep with anthropic.ts —
 // if these two families diverge, D.AC6 silently starts measuring a model swap.
 const MODEL_IDS: Record<LogicalModel, string> = {
-  haiku: 'anthropic/claude-haiku-4.5',
-  opus: 'anthropic/claude-opus-5',
-  sonnet: 'anthropic/claude-sonnet-5',
+  haiku: 'anthropic/claude-haiku-5.5',
+  opus: 'anthropic/claude-opus-5.6',
+  sonnet: 'anthropic/claude-sonnet-5.6',
 };
 
-// OpenRouter passes through underlying model pricing. We approximate using
-// the same Anthropic list prices — operator can override via env var if
-// OpenRouter applies a markup.
-const PRICES: Record<LogicalModel, { input: number; output: number }> = {
-  haiku: { input: 0.8, output: 4.0 },
-  opus: { input: 15.0, output: 75.0 },
-  sonnet: { input: 3.0, output: 15.0 },
+/** The Anthropic stop reasons behind OpenRouter's normalized finish_reason. */
+const STOP_REASONS: Record<string, string> = {
+  length: 'max_tokens',
+  content_filter: 'refusal',
 };
 
-const DEFAULT_MAX_TOKENS = 256;
+interface OpenRouterError {
+  code?: number | string;
+  message?: string;
+}
+
+interface OpenRouterReply {
+  choices?: Array<{
+    message?: { content?: string | null };
+    finish_reason?: string | null;
+    /** The model's own stop reason, unnormalized. */
+    native_finish_reason?: string | null;
+    error?: OpenRouterError;
+  }>;
+  usage?: { prompt_tokens?: number; completion_tokens?: number };
+  error?: OpenRouterError;
+}
 
 type FetchFn = typeof fetch;
 
@@ -58,10 +73,7 @@ export class OpenRouterProvider implements LLMProvider {
     this.endpoint = opts.endpoint ?? OPENROUTER_URL;
   }
 
-  static priceForTokens(model: LogicalModel, inputTokens: number, outputTokens: number): number {
-    const p = PRICES[model];
-    return (inputTokens / 1_000_000) * p.input + (outputTokens / 1_000_000) * p.output;
-  }
+  static readonly priceForTokens = priceForTokens;
 
   async complete(req: CompleteRequest): Promise<CompleteResponse> {
     const startedAt = Date.now();
@@ -73,6 +85,7 @@ export class OpenRouterProvider implements LLMProvider {
       model: MODEL_IDS[req.model],
       max_tokens: req.max_tokens ?? DEFAULT_MAX_TOKENS,
       messages,
+      ...(req.effort ? { reasoning: { effort: req.effort } } : {}),
     };
     const res = await this.fetchFn(this.endpoint, {
       method: 'POST',
@@ -88,16 +101,28 @@ export class OpenRouterProvider implements LLMProvider {
       const errBody = await res.text();
       throw new Error(`OpenRouter ${res.status}: ${errBody.slice(0, 400)}`);
     }
-    const data = (await res.json()) as {
-      choices: Array<{ message: { content: string } }>;
-      usage?: { prompt_tokens?: number; completion_tokens?: number };
-    };
-    const text = data.choices[0]?.message?.content ?? '';
+    const data = (await res.json()) as OpenRouterReply;
+    const choice = data.choices?.[0];
+    const text = choice?.message?.content ?? '';
     const inputTokens = data.usage?.prompt_tokens ?? 0;
     const outputTokens = data.usage?.completion_tokens ?? 0;
+    const cost_usd = priceForTokens(req.model, inputTokens, outputTokens);
+    const details = { provider: this.name, cost_usd, partial: text };
+    // The native reason is more specific, so it wins over the normalized one.
+    const failure =
+      completionErrorFor(choice?.native_finish_reason, details) ??
+      completionErrorFor(STOP_REASONS[choice?.finish_reason ?? ''], details);
+    if (failure) throw failure;
+    // An upstream failure can arrive inside an HTTP 200.
+    const upstream = data.error ?? choice?.error;
+    if (upstream || choice?.finish_reason === 'error') {
+      throw new Error(
+        `OpenRouter ${upstream?.code ?? 'error'}: ${(upstream?.message ?? 'upstream failure').slice(0, 400)}`,
+      );
+    }
     return {
       response: text,
-      cost_usd: OpenRouterProvider.priceForTokens(req.model, inputTokens, outputTokens),
+      cost_usd,
       latency_ms: Date.now() - startedAt,
       input_tokens: inputTokens,
       output_tokens: outputTokens,

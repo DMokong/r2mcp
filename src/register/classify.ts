@@ -6,7 +6,7 @@ import { asMcpResponse } from '../mcp-response.js';
 import type { ProjectToolContext } from './types.js';
 
 const DESCRIPTION =
-  'Classify candidate memory pairs into typed edges (supports, contradicts, supersedes, evolved_into, depends_on, related_to). Wraps the SPEC-043 edge classifier with cost cap and provider auto-fallback. Subprocess-spawned per the MCP-server-makes-no-LLM-calls invariant. Response includes a next_tools[] array of {name, usage, why} suggested follow-ups (may be empty).';
+  'Classify candidate memory pairs into typed edges (supports, contradicts, supersedes, evolved_into, depends_on, related_to). Runs an LLM in a subprocess, with a cost cap and provider auto-fallback; pairs the model declines are skipped and counted in completion_failures. Response includes a next_tools[] array of {name, usage, why} suggested follow-ups (may be empty).';
 
 export function registerClassify(server: McpServer, ctx: ProjectToolContext): void {
   server.tool(

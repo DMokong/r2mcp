@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { completionErrorFor } from './errors.js';
 import type {
   CompleteRequest,
   CompleteResponse,
@@ -24,11 +25,11 @@ import type {
 // Map logical models to the model identifiers Claude Code's CLI accepts.
 // claw-x1mg: keep these on the LATEST generation of each tier — a stale id
 // here is invisible until a job fails at runtime. Validated against the
-// installed CLI on 2026-08-09.
+// installed CLI on 2026-12-24.
 const MODEL_IDS: Record<LogicalModel, string> = {
-  haiku: 'claude-haiku-4-5',
-  opus: 'claude-opus-5',
-  sonnet: 'claude-sonnet-5',
+  haiku: 'claude-haiku-5-5',
+  opus: 'claude-opus-5-6',
+  sonnet: 'claude-sonnet-5-6',
 };
 
 const DEFAULT_PROBE_TIMEOUT_MS = 5_000;
@@ -128,15 +129,24 @@ export class ClaudeCodeProvider implements LLMProvider {
       '--output-format=json',
       '--model',
       MODEL_IDS[req.model],
+      ...(req.effort ? ['--effort', req.effort] : []),
       ...(this.slim ? SLIM_ARGS : []),
     ];
-    const stdout = await runClaude(
-      this.spawnFn,
-      this.binary,
-      args,
-      this.runTimeoutMs,
-      this.slim ? this.slimCwd : undefined,
-    );
+    let stdout: string;
+    try {
+      stdout = await runClaude(
+        this.spawnFn,
+        this.binary,
+        args,
+        this.runTimeoutMs,
+        this.slim ? this.slimCwd : undefined,
+      );
+    } catch (err) {
+      // An unfinished reply may also exit non-zero; the envelope tells them apart.
+      if (err instanceof ClaudeExitError) throwIfUnfinished(err.stdout);
+      throw err;
+    }
+    throwIfUnfinished(stdout);
     const parsed = parseClaudeJson(stdout);
     return {
       response: parsed.text,
@@ -202,6 +212,41 @@ function wrapSpawnError(err: Error, binary: string): Error {
   );
 }
 
+/** A non-zero exit, with whatever the CLI had already printed. */
+class ClaudeExitError extends Error {
+  constructor(
+    message: string,
+    readonly stdout: string,
+  ) {
+    super(message);
+    this.name = 'ClaudeExitError';
+  }
+}
+
+/**
+ * Throw when the envelope says the model did not finish its reply, or that the
+ * `result` text is an error report rather than a reply. Output that is not an
+ * envelope is left for the caller to report.
+ */
+function throwIfUnfinished(stdout: string): void {
+  let envelope: { stop_reason?: unknown; is_error?: unknown; result?: unknown } | null;
+  try {
+    envelope = JSON.parse(stdout);
+  } catch {
+    return;
+  }
+  const text = typeof envelope?.result === 'string' ? envelope.result : '';
+  const failure = completionErrorFor(envelope?.stop_reason, {
+    provider: 'claude-code',
+    cost_usd: 0,
+    partial: text,
+  });
+  if (failure) throw failure;
+  if (envelope?.is_error === true) {
+    throw new Error(`claude reported an error: ${text.slice(0, 500)}`);
+  }
+}
+
 function runClaude(
   spawnFn: typeof spawn,
   binary: string,
@@ -244,7 +289,10 @@ function runClaude(
       if (timedOut) return reject(new Error(`claude timed out after ${timeoutMs}ms`));
       if (code !== 0) {
         return reject(
-          new Error(`claude exited ${code} (signal=${signal}): ${stderr.slice(0, 500)}`),
+          new ClaudeExitError(
+            `claude exited ${code} (signal=${signal}): ${stderr.slice(0, 500)}`,
+            stdout,
+          ),
         );
       }
       resolve(stdout);

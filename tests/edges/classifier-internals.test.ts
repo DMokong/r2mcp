@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { runClassifier, type ClassifierDeps } from '../../src/edges/classifier.js';
 import { StateStore, RunSummaryWriter } from '../../src/edges/state.js';
 import type { CandidatePair } from '../../src/edges/candidate-pairs.js';
+import { RefusedResponseError, TruncatedResponseError } from '../../src/providers/errors.js';
 
 let tmp: string;
 beforeEach(() => { tmp = mkdtempSync(join(tmpdir(), 'edges-cls-')); });
@@ -154,5 +155,52 @@ describe('runClassifier — AC10 contradicts-downgrade records terminal stage', 
     const { pairHash } = await import('../../src/edges/state.js');
     const terminals = await deps.state.terminalPairs('r-rej');
     expect(terminals.has(pairHash('a', 'b'))).toBe(true);
+  });
+});
+
+describe('runClassifier — a pair the model does not finish (trk-q3t0.7)', () => {
+  const pairs: CandidatePair[] = [
+    { from_id: 'a', to_id: 'b', shared_topics: ['t'], shared_people: [] },
+    { from_id: 'a', to_id: 'c', shared_topics: ['t'], shared_people: [] },
+    { from_id: 'b', to_id: 'c', shared_topics: ['t'], shared_people: [] },
+  ];
+  const details = { provider: 'anthropic' as const, cost_usd: 0.002 };
+
+  it('skips the pair, keeps its cost, and classifies the others', async () => {
+    const { pairHash } = await import('../../src/edges/state.js');
+    const pass = { pass: true, comment: '', cost_usd: 0.0005 };
+    const classified = {
+      kind: 'classified', relation: 'supports', confidence: 0.9, rationale: 'r', cost_usd: 0.01,
+    };
+    const deps = makeDeps({
+      findCandidatePairs: vi.fn().mockResolvedValue(pairs),
+      stage1Filter: vi.fn()
+        .mockRejectedValueOnce(new RefusedResponseError(details))
+        .mockResolvedValue(pass),
+      stage2Classify: vi.fn()
+        .mockRejectedValueOnce(new TruncatedResponseError(details))
+        .mockResolvedValue(classified),
+    });
+    const summary = await runClassifier({ runId: 'r1', maxCostUsd: 1, dryRun: false }, deps);
+    expect(summary.edges_written).toBe(1);
+    expect(summary.completion_failures).toEqual({
+      truncated: 1, refused: 1, schema_enforcement_failed: 0,
+    });
+    expect(summary.total_cost_usd).toBeCloseTo(0.002 + 0.0005 + 0.002 + 0.0005 + 0.01, 8);
+
+    // On resume: the refused pair is done, the truncated one is tried again.
+    const terminal = await deps.state.terminalPairs('r1');
+    expect(terminal.has(pairHash('a', 'b'))).toBe(true);
+    expect(terminal.has(pairHash('a', 'c'))).toBe(false);
+  });
+
+  it('still aborts on a transport error', async () => {
+    const deps = makeDeps({
+      findCandidatePairs: vi.fn().mockResolvedValue(pairs.slice(0, 1)),
+      stage1Filter: vi.fn().mockRejectedValue(new Error('upstream 503')),
+    });
+    await expect(
+      runClassifier({ runId: 'r1', maxCostUsd: 1, dryRun: false }, deps),
+    ).rejects.toThrow('upstream 503');
   });
 });

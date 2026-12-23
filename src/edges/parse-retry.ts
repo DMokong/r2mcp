@@ -1,9 +1,14 @@
+import { CompletionError, TruncatedResponseError } from '../providers/errors.js';
 import type { CompleteResponse } from '../providers/types.js';
 
 /**
  * trk-6qd: an LLM reply that cannot be parsed (empty, or cut off before any
  * usable field) used to drop the pair silently. Ask once more before giving
  * up; the cost of every attempt is counted.
+ *
+ * A reply the model did not finish arrives as a CompletionError. A truncated
+ * one is used if its text already holds the answer; otherwise the error says
+ * whether asking again is worthwhile, and it is what the caller sees.
  */
 export async function completeAndParse<T>(
   call: () => Promise<CompleteResponse>,
@@ -13,7 +18,24 @@ export async function completeAndParse<T>(
   let cost = 0;
   let lastError: unknown;
   for (let i = 0; i < attempts; i++) {
-    const result = await call();
+    let result: CompleteResponse;
+    try {
+      result = await call();
+    } catch (err) {
+      if (!(err instanceof CompletionError)) throw err;
+      cost += err.cost_usd;
+      if (err instanceof TruncatedResponseError) {
+        try {
+          return { parsed: parse(err.partial), cost_usd: cost };
+        } catch {
+          // No usable answer before the cut: report the truncation.
+        }
+      }
+      err.cost_usd = cost;
+      if (!err.retryable) throw err;
+      lastError = err;
+      continue;
+    }
     cost += result.cost_usd;
     try {
       return { parsed: parse(result.response), cost_usd: cost };

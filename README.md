@@ -150,6 +150,12 @@ mkdir -p .claude/skills && cp -r /path/to/r2mcp/skills/remember .claude/skills/
 
 Claude Code auto-discovers project skills from `.claude/skills/<name>/SKILL.md`. (For all your projects at once, use `~/.claude/skills/` instead.) Then `/remember <note>` persists memories through the full pipeline.
 
+The same skill works in Codex, which reads `.agents/skills/` (or `~/.agents/skills/`) instead; invoke it there with `$remember`:
+
+```bash
+mkdir -p .agents/skills && cp -r /path/to/r2mcp/skills/remember .agents/skills/
+```
+
 ### Teach your agent the session loop (recommended)
 
 r2mcp ships MCP server instructions that Claude Code loads automatically, so the agent knows the basics. For stronger habits, add a short protocol to your project's `CLAUDE.md`:
@@ -547,6 +553,30 @@ Two deliberate choices worth knowing:
   variable and value — deduped per variable, since stage 1 resolves once per
   candidate pair. These call sites run inside scheduled jobs, where taking down
   the nightly pipeline over a typo is worse than using a working default.
+
+### Model ids, effort and output caps
+
+The tiers map to Claude Haiku 5.5, Sonnet 5.6 and Opus 5.6. On these models
+thinking is always on or on by default, and it counts toward the output cap, so
+every call site caps output well above what it needs (4096 or 8192 tokens;
+unused headroom costs nothing) and sets its effort explicitly (`medium`).
+`claude-code` has no output cap to set.
+
+### When the model does not finish a reply
+
+Providers raise a named error instead of handing back text that will not parse:
+
+| Error | Cause | Sent again? |
+|-------|-------|-------------|
+| `TruncatedResponseError` | The reply hit the output cap or the context window | No |
+| `RefusedResponseError` | The model declined the request | No |
+| `SchemaEnforcementError` | The reply did not match a requested schema | Once |
+
+A batch run skips the affected item and carries on. Run summaries count the
+skipped items in `completion_failures`. `--resume` tries truncated and
+schema-failed items again, but not refused ones. A compiled wiki page shows
+`_(synthesis failed: refused)_` in place of the section. Transport errors
+still end the run.
 
 ## Wiki compile (SPEC-044)
 

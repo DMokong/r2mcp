@@ -101,6 +101,11 @@ export async function withLLMCallSpan<T extends { cost_usd?: number; latency_ms?
       span.setStatus({ code: SpanStatusCode.OK });
       return result;
     } catch (err) {
+      // A CompletionError was billed too. Matched by shape: the remote profile
+      // loads this module and must not reach src/providers/.
+      const { cost_usd, failure } = (err ?? {}) as { cost_usd?: unknown; failure?: unknown };
+      if (typeof cost_usd === 'number') span.setAttribute('llm.cost_usd', cost_usd);
+      if (typeof failure === 'string') span.setAttribute('llm.failure', failure);
       span.setStatus({ code: SpanStatusCode.ERROR, message: String(err) });
       throw err;
     } finally {

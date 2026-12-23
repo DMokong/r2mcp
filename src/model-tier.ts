@@ -1,4 +1,4 @@
-import type { LogicalModel } from './providers/types.js';
+import type { Effort, LogicalModel } from './providers/types.js';
 
 /**
  * Model tier resolution (claw-x1mg).
@@ -49,6 +49,23 @@ const DEFAULT_TIERS: Record<ModelPurpose, LogicalModel> = {
   'classify-edges-stage2': 'opus',
   'extract-entities': 'sonnet',
 };
+
+/**
+ * Effort per purpose, stated rather than inherited so a change in a model's own
+ * default cannot silently change cost or quality. Medium throughout: a purpose
+ * should only drop to low once an eval shows low is as good for it.
+ */
+const EFFORTS: Record<ModelPurpose, Effort> = {
+  'compile-wiki': 'medium',
+  'classify-enum': 'medium',
+  'classify-edges-stage1': 'medium',
+  'classify-edges-stage2': 'medium',
+  'extract-entities': 'medium',
+};
+
+export function effortFor(purpose: ModelPurpose): Effort {
+  return EFFORTS[purpose];
+}
 
 const PURPOSE_ENV_VARS: Record<ModelPurpose, string> = {
   'compile-wiki': 'R2MCP_COMPILE_WIKI_MODEL',

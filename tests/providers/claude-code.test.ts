@@ -91,7 +91,7 @@ describe('ClaudeCodeProvider', () => {
     await p.complete({ model: 'opus', prompt: 'classify this' });
     expect(capturedArgs).toContain('--model');
     const idx = capturedArgs?.indexOf('--model') ?? -1;
-    expect(capturedArgs?.[idx + 1]).toBe('claude-opus-5');
+    expect(capturedArgs?.[idx + 1]).toBe('claude-opus-5-6');
   });
 });
 
@@ -188,7 +188,7 @@ describe('slim harness (trk-72v)', () => {
     await p.complete({ model: 'sonnet', prompt: 'classify' });
 
     const { args } = calls[0];
-    expect(args.slice(0, 5)).toEqual(['-p', 'classify', '--output-format=json', '--model', 'claude-sonnet-5']);
+    expect(args.slice(0, 5)).toEqual(['-p', 'classify', '--output-format=json', '--model', 'claude-sonnet-5-6']);
     expect(flagValue(args, '--setting-sources')).toBe('project');
     expect(flagValue(args, '--tools')).toBe('');
     expect(flagValue(args, '--system-prompt')).toBe(SLIM_SYSTEM_PROMPT);
@@ -219,7 +219,7 @@ describe('slim harness (trk-72v)', () => {
     const { calls, spawnFn } = capture();
     const p = new ClaudeCodeProvider({ spawnFn, slim: false, slimCwd });
     await p.complete({ model: 'haiku', prompt: 'hi' });
-    expect(calls[0].args).toEqual(['-p', 'hi', '--output-format=json', '--model', 'claude-haiku-4-5']);
+    expect(calls[0].args).toEqual(['-p', 'hi', '--output-format=json', '--model', 'claude-haiku-5-5']);
     expect(calls[0].opts.cwd).toBeUndefined();
   });
 

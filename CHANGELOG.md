@@ -5,14 +5,43 @@ entries reference the internal spec numbers that shipped them.
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-24
+
 ### Changed
 
+- **Current models** (trk-q3t0.7): `haiku`, `sonnet` and `opus` now mean Claude Haiku 5.5,
+  Sonnet 5.6 and Opus 5.6 in all three providers, with their list prices (Haiku's higher rate
+  above 100K prompt tokens included). Cost estimates for caps and `--dry-run` follow.
+- **Output caps leave room for thinking** (trk-q3t0.7): thinking counts toward `max_tokens` on
+  these models. Entity extraction had no cap of its own and inherited 256, against 366–561 tokens
+  measured; stage 1 had 64, against 62–77. Caps are now 4096 (stage 1) and 8192 (everything else).
+- **Effort is explicit** (trk-q3t0.7): `CompleteRequest.effort` reaches the model through every
+  provider, and each call site sets `medium`.
+- **The `remember` skill is shorter and MCP-first** (trk-q3t0.7), and works in Claude Code and
+  Codex. The Markdown-file procedure moved to `references/direct-mode.md`. Undo archives the
+  memory by `target_id`.
+- **Tool descriptions** (trk-q3t0.7): `remember` explains its operations, its tiers and when
+  `target_id` is required; `search` says that `persons` matches `people`; internal spec ids are gone.
+- **`r2mcp-memory` 0.1.2:** the reader's AI summary may use 1024 output tokens (was 400), so
+  thinking no longer cuts it short.
 - **`r2mcp-memory` 0.1.1:** each incoming memory card shows the local time it was proposed
   (`14:05`, or `Oct 22 14:05` on another day), as do the reader and the triggers log. Memories
   the mod saves are now dated by the local day; they were dated in UTC, a day early each morning
   east of Greenwich.
 - **claude-code provider runs slim by default** (trk-72v): every `claude -p` call (and the login probe) now passes `--setting-sources project --strict-mcp-config --tools "" --disable-slash-commands --no-session-persistence --system-prompt <one line>` and runs from an empty temp directory, so the caller's CLAUDE.md, hooks, plugins, MCP servers and tool schemas are no longer loaded around a self-contained prompt. Measured in a real workspace: ~63K → 2–5K tokens per call, same answers, ~4x faster, no transcript per call. `R2MCP_CLAUDE_SLIM=0` restores the old behaviour. `--bare` is not used because it skips OAuth credentials.
 - **claude-code concurrency is configurable** via `R2MCP_CLAUDE_CONCURRENCY` (1–16, default 2).
+
+### Fixed
+
+- **Unfinished replies are named errors** (trk-q3t0.7): truncation, refusal and
+  `schema_enforcement_failed` surface as `TruncatedResponseError`, `RefusedResponseError` and
+  `SchemaEnforcementError` instead of as parse failures. Entity extraction, edge classification
+  and wiki compile skip the affected item, count it in `completion_failures` and carry on, so one
+  refused memory no longer ends a run. An error reported inside a successful OpenRouter response
+  or claude CLI envelope is no longer taken for the model's answer.
+- **Entity extraction accepts a fenced reply** (trk-q3t0.7), as stage 2 already did.
+- **`classify-edges` reports a provider failure** (trk-q3t0.7) instead of dying on an unhandled
+  promise rejection.
 
 ### Added
 

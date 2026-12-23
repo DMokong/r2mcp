@@ -4,6 +4,7 @@ import {
   LLMEnumResponseError,
   parseAnswers,
 } from '../../src/classifiers/llm-enum.js';
+import { RefusedResponseError, SchemaEnforcementError } from '../../src/providers/errors.js';
 import type { CompleteResponse, LLMProvider } from '../../src/providers/types.js';
 
 function fakeProvider(responses: CompleteResponse[]): LLMProvider {
@@ -110,6 +111,28 @@ describe('LLMEnumClassifier', () => {
     const promise = classifier.classify({ state: 'Public fixture text', questions });
     await expect(promise).rejects.toBeInstanceOf(LLMEnumResponseError);
     expect(provider.complete).toHaveBeenCalledTimes(2);
+  });
+
+  it('surfaces a refusal as itself, without a repair attempt (trk-q3t0.7)', async () => {
+    const provider = fakeProvider([]);
+    vi.mocked(provider.complete).mockRejectedValue(
+      new RefusedResponseError({ provider: 'anthropic', cost_usd: 0 }),
+    );
+    const promise = new LLMEnumClassifier(provider).classify({ state: 's', questions });
+    await expect(promise).rejects.toBeInstanceOf(RefusedResponseError);
+    expect(provider.complete).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a schema failure once and counts its cost (trk-q3t0.7)', async () => {
+    const provider = fakeProvider([{ response: '{"q":0.5}', cost_usd: 0.01, latency_ms: 1 }]);
+    vi.mocked(provider.complete).mockRejectedValueOnce(
+      new SchemaEnforcementError({ provider: 'anthropic', cost_usd: 0.02 }),
+    );
+    const result = await new LLMEnumClassifier(provider).classify({
+      state: 's',
+      questions: { q: { type: 'noul', instructions: 'i' } },
+    });
+    expect(result.cost_usd).toBeCloseTo(0.03, 8);
   });
 
   it('resolves the classify-enum model tier at call time', async () => {

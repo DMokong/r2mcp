@@ -34,7 +34,7 @@ import { findCandidatePairs } from '../edges/candidate-pairs.js';
 import { stage1HaikuFilter } from '../edges/stage1-haiku.js';
 import { stage2OpusClassify, type MemoryForClassify } from '../edges/stage2-opus.js';
 import { StateStore, RunSummaryWriter } from '../edges/state.js';
-import { runClassifier } from '../edges/classifier.js';
+import { runClassifier, STAGE1_EST_COST_USD, STAGE2_EST_COST_USD } from '../edges/classifier.js';
 import type { EdgeRelation } from '../edges/types.js';
 import { withToolSpan } from '../telemetry.js';
 import {
@@ -194,8 +194,8 @@ async function main() {
             return res.rows[0].id;
           },
           estimateCost: async (pairs) => {
-            const stage1 = pairs.length * 0.0005;
-            const stage2 = pairs.length * 0.2 * 0.018;
+            const stage1 = pairs.length * STAGE1_EST_COST_USD;
+            const stage2 = pairs.length * 0.2 * STAGE2_EST_COST_USD;
             return stage1 + stage2;
           },
         },
