@@ -203,6 +203,7 @@ consumers, **the `.mcp.json` `env` block is the primary config surface**
 | `R2MCP_OPENROUTER_API_KEY` | Recommended | Enables semantic-search embeddings. When unset, the server logs a startup warning and `remember`/`recall` responses carry a `warnings[]` field — everything still works full-text. |
 | `R2MCP_SCOPE` | Optional | Project namespace (default `global`). Set this per-project so multiple projects can share one database without their memories colliding — see [Cross-Project Memory](#cross-project-memory). |
 | `R2MCP_CLAUDE_BIN` | Sometimes | Absolute path to the `claude` binary for the $0 Max-plan provider. Needed when the spawning process's PATH doesn't include it — common under launchd jobs and some MCP hosts (e.g. `~/.local/bin/claude`). The spawn error names this variable when it's the fix. |
+| `R2MCP_SKILLS_DIR` | No | Remote profile only: a directory of further skills to serve. See [Skills for remote clients](#skills-for-remote-clients). |
 | `R2MCP_CLAUDE_SLIM` | No | Set to `0` to run claude-code provider calls with the full Claude Code harness. By default each call runs from an empty temp directory with no settings, MCP servers, tools or skills — the prompt is self-contained, and the harness otherwise adds ~60K tokens per call. |
 | `R2MCP_CLAUDE_CONCURRENCY` | No | Parallel claude-code subprocesses (integer 1–16, default 2). Slim calls are light enough to raise it; each one still draws on the same Max-plan limit. |
 | `ANTHROPIC_API_KEY` | Optional | Only for `--provider=anthropic` on classifier/compile runs. |
@@ -215,6 +216,14 @@ The server also loads a `.env` file from its working directory at startup
 (non-clobbering — real environment variables always win). A `.env` at the
 r2mcp source root is the normal path for `npm run` scripts when working from
 a checkout; consumers configuring via `.mcp.json env` don't need one.
+
+### Skills for remote clients
+
+`dist/remote.js` serves five memory tools over HTTP behind OAuth. To clients on MCP revision 2026-07-28 it also serves Agent Skills ([SEP-2640](https://modelcontextprotocol.io/seps/2640-skills-extension)); older clients get the tools only. The package ships one skill, `remember`. To add your own, point `R2MCP_SKILLS_DIR` at a directory with one folder per skill, each holding a `SKILL.md` whose `name` is the folder's name.
+
+- Every file in a skill's folder is readable by anyone who can connect.
+- Skills are read at startup. Restart the server after an edit.
+- An invalid skill, one that contains a symlink, or one named like a packaged skill is left out and logged. If the directory itself cannot be read, the server does not start.
 
 ## Troubleshooting
 
