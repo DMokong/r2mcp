@@ -5,6 +5,20 @@ entries reference the internal spec numbers that shipped them.
 
 ## [Unreleased]
 
+## [0.7.0] — 2026-12-24
+
+### Added
+
+- **Agent Skills over MCP from the remote profile**: clients on protocol revision
+  2026-07-28 can list and read skills (SEP-2640, `io.modelcontextprotocol/skills`) with a SHA-256
+  digest and a size for every file. The package ships one, `remember`, written for the five remote
+  tools. `R2MCP_SKILLS_DIR` adds a directory of your own. Skills are read once, at startup, and sit
+  behind the same bearer token as the tools. A skill that cannot be read is logged and left out; it
+  never stops the memory tools.
+- **The remote profile speaks revision 2026-07-28**, through `@modelcontextprotocol/server` 2.6.
+  Requests on earlier revisions are still handled by the v1 SDK and get the same answers as before.
+  The stdio server is unchanged.
+
 ## [0.6.0] — 2026-12-24
 
 ### Changed

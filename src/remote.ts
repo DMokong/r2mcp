@@ -22,6 +22,8 @@ import { SERVER_VERSION } from './register/version.js';
 import { registerRemoteProfile } from './register/remote-profile.js';
 import { REMOTE_INSTRUCTIONS } from './register/remote-descriptions.js';
 import { createRemoteAuth, type RemoteAuth } from './remote-auth.js';
+import { createModernHandler, isModernRequest } from './remote-modern.js';
+import { loadRemoteSkills } from './remote-skills.js';
 
 /**
  * SPEC-059 — the remote entry point: r2mcp's five safe tools over streamable
@@ -107,6 +109,10 @@ if (!Number.isInteger(PORT) || PORT < 0 || PORT > 65535) {
   );
   process.exit(1);
 }
+
+// Optional: a directory of further skills to serve, one folder per skill, for
+// what belongs to one deployment and not in this package.
+const SKILLS_DIR = (process.env.R2MCP_SKILLS_DIR ?? '').trim();
 
 // Loopback only. The published surface is the Cloudflare tunnel, which runs on
 // the same host; binding 0.0.0.0 would put a memory store on the LAN, which is
@@ -215,10 +221,14 @@ async function handleMcpPost(req: IncomingMessage, res: ServerResponse): Promise
  *      literally what a 401 tells the client to go and fetch,
  *   3. GET /health — stays unauthenticated (liveness probes and the launchd
  *      health check have no token),
- *   4. requireBearerAuth on /mcp ONLY, then the MCP handler behind it,
+ *   4. requireBearerAuth on /mcp ONLY, then the MCP handlers behind it, so both
+ *      protocol eras, skills included, sit behind the same check,
  *   5. 404 for everything else, then the error handler last.
  */
-function buildApp(auth: RemoteAuth): ExpressApp {
+function buildApp(
+  auth: RemoteAuth,
+  handleModernPost: (req: IncomingMessage, res: ServerResponse) => Promise<void>,
+): ExpressApp {
   const app = express() as ExpressApp;
 
   const rejectUnparseableTarget: ExpressHandler = (req, res, next) => {
@@ -241,7 +251,8 @@ function buildApp(auth: RemoteAuth): ExpressApp {
   };
 
   const mcpPost: ExpressHandler = (req, res) => {
-    handleMcpPost(req, res).catch((err) => {
+    const handle = isModernRequest(req) ? handleModernPost : handleMcpPost;
+    handle(req, res).catch((err) => {
       console.error('[r2mcp-remote] error handling POST /mcp:', err);
       sendJsonRpcError(res, 500, -32603, 'Internal server error');
     });
@@ -334,13 +345,16 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  // Never fails: skill problems are logged, and the tools are served regardless.
+  const skills = await loadRemoteSkills(SKILLS_DIR || undefined);
+
   await initDb();
   console.error(`[r2mcp-remote] project scope: ${CURRENT_SCOPE}`);
   console.error(
     `[r2mcp-remote] auth: bearer tokens issued by ${OAUTH_ISSUER}, audience ${OAUTH_AUDIENCE}`,
   );
 
-  const server = createServer(buildApp(auth));
+  const server = createServer(buildApp(auth, createModernHandler(CURRENT_SCOPE, skills)));
   httpServer = server;
   await new Promise<void>((listening) => server.listen(PORT, HOST, listening));
   // Report the port the OS actually gave us, not the requested constant — with
