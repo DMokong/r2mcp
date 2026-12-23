@@ -1,4 +1,9 @@
-import { CompletionError, TruncatedResponseError } from '../providers/errors.js';
+import {
+  billedCost,
+  CompletionError,
+  TruncatedResponseError,
+  withBilledCost,
+} from '../providers/errors.js';
 import type { CompleteResponse } from '../providers/types.js';
 
 /**
@@ -22,8 +27,7 @@ export async function completeAndParse<T>(
     try {
       result = await call();
     } catch (err) {
-      if (!(err instanceof CompletionError)) throw err;
-      cost += err.cost_usd;
+      cost += billedCost(err);
       if (err instanceof TruncatedResponseError) {
         try {
           return { parsed: parse(err.partial), cost_usd: cost };
@@ -31,10 +35,9 @@ export async function completeAndParse<T>(
           // No usable answer before the cut: report the truncation.
         }
       }
-      err.cost_usd = cost;
-      if (!err.retryable) throw err;
       lastError = err;
-      continue;
+      if (err instanceof CompletionError && err.retryable) continue;
+      break;
     }
     cost += result.cost_usd;
     try {
@@ -43,5 +46,5 @@ export async function completeAndParse<T>(
       lastError = err;
     }
   }
-  throw lastError;
+  throw withBilledCost(lastError, cost);
 }

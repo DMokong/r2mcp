@@ -1,11 +1,11 @@
 import type { CandidatePair } from './candidate-pairs.js';
 import type { Stage1Result } from './stage1-haiku.js';
 import type { Stage2Result, MemoryForClassify } from './stage2-opus.js';
-import type { StateStore, RunSummary, RunSummaryWriter } from './state.js';
+import type { RunProgress, StateStore, RunSummary, RunSummaryWriter } from './state.js';
 import { pairHash } from './state.js';
 import type { EdgeRelation } from './types.js';
 import { noCompletionFailures, type CompletionFailureCounts } from '../completion-failures.js';
-import { CompletionError } from '../providers/errors.js';
+import { billedCost, CompletionError, withBilledCost } from '../providers/errors.js';
 import { Semaphore } from '../providers/semaphore.js';
 
 export interface ClassifierDeps {
@@ -70,8 +70,8 @@ export async function runClassifier(opts: RunOptions, deps: ClassifierDeps): Pro
   const startedAt = new Date().toISOString();
   const candidates = await deps.findCandidatePairs({ sinceDays: opts.sinceDays });
 
-  // Resume: skip terminal pair_hashes
-  const terminals = await deps.state.terminalPairs(opts.runId);
+  // Resume: skip finished pairs, and stage 1 where it already passed
+  const progress = await deps.state.progress(opts.runId);
 
   const counters: Counters = {
     stage1Total: 0,
@@ -116,7 +116,7 @@ export async function runClassifier(opts: RunOptions, deps: ClassifierDeps): Pro
   const inFlight = new Set<Promise<void>>();
 
   const launch = (cand: CandidatePair) => {
-    const task = semaphore.withPermit(() => processPair(cand, opts, deps, counters, terminals));
+    const task = semaphore.withPermit(() => processPair(cand, opts, deps, counters, progress));
     inFlight.add(task);
     // A failed task stays in the set, so the next race/all below rethrows it.
     task.then(
@@ -127,15 +127,23 @@ export async function runClassifier(opts: RunOptions, deps: ClassifierDeps): Pro
   };
 
   // Dispatcher loop — keep up to `concurrency` pairs in flight at once.
-  for (const cand of candidates) {
-    if (counters.hitCap) break;
-    if (inFlight.size >= concurrency) {
-      await Promise.race(inFlight);
+  let failure: unknown;
+  try {
+    for (const cand of candidates) {
+      if (counters.hitCap) break;
+      if (inFlight.size >= concurrency) {
+        await Promise.race(inFlight);
+      }
+      if (counters.hitCap) break;
+      launch(cand);
     }
-    if (counters.hitCap) break;
-    launch(cand);
+    await Promise.all([...inFlight]);
+  } catch (err) {
+    // Calls already sent are billed: let them finish, so that their results are
+    // saved and the summary below states the full cost.
+    await Promise.allSettled([...inFlight]);
+    failure = err ?? new Error('unknown error');
   }
-  await Promise.all([...inFlight]);
 
   if (counters.hitCap) {
     process.stdout.write(
@@ -158,8 +166,10 @@ export async function runClassifier(opts: RunOptions, deps: ClassifierDeps): Pro
     hit_cost_cap: counters.hitCap,
     completion_failures: counters.failures,
     provider: deps.providerName,
+    ...(failure ? { error: failure instanceof Error ? failure.message : String(failure) } : {}),
   };
   await deps.summaryWriter.write(summary);
+  if (failure) throw withBilledCost(failure, counters.totalCost);
   return summary;
 }
 
@@ -178,8 +188,8 @@ async function stageOrSkip<T>(
   try {
     return await call();
   } catch (err) {
+    counters.totalCost += billedCost(err);
     if (!(err instanceof CompletionError)) throw err;
-    counters.totalCost += err.cost_usd;
     counters.failures[err.failure]++;
     await deps.state.append({
       run_id: runId,
@@ -198,54 +208,56 @@ async function processPair(
   opts: RunOptions,
   deps: ClassifierDeps,
   counters: Counters,
-  terminals: Set<string>,
+  progress: RunProgress,
 ): Promise<void> {
   if (counters.hitCap) return;
   const ph = pairHash(cand.from_id, cand.to_id);
-  if (terminals.has(ph)) return;
+  if (progress.terminal.has(ph)) return;
 
   const fromMem = await deps.fetchMemoryById(cand.from_id);
   const toMem = await deps.fetchMemoryById(cand.to_id);
   if (!fromMem || !toMem) return;
 
-  // Pre-call cap check for Stage 1. Approximate under concurrency.
-  if (counters.totalCost + STAGE1_EST_COST_USD > opts.maxCostUsd) {
-    counters.hitCap = true;
-    await deps.state.append({
-      run_id: opts.runId,
-      pair_hash: ph,
-      stage: 'cap_reached',
-      timestamp: new Date().toISOString(),
-    });
-    return;
-  }
-
-  counters.stage1Total++;
   const pair = { from: fromMem, to: toMem };
-  const s1 = await stageOrSkip(() => deps.stage1Filter(pair), opts.runId, ph, deps, counters);
-  if (!s1) return;
-  counters.totalCost += s1.cost_usd;
+  if (!progress.stage1Passed.has(ph)) {
+    // Pre-call cap check for Stage 1. Approximate under concurrency.
+    if (counters.totalCost + STAGE1_EST_COST_USD > opts.maxCostUsd) {
+      counters.hitCap = true;
+      await deps.state.append({
+        run_id: opts.runId,
+        pair_hash: ph,
+        stage: 'cap_reached',
+        timestamp: new Date().toISOString(),
+      });
+      return;
+    }
 
-  if (!s1.pass) {
-    counters.stage1Skip++;
+    counters.stage1Total++;
+    const s1 = await stageOrSkip(() => deps.stage1Filter(pair), opts.runId, ph, deps, counters);
+    if (!s1) return;
+    counters.totalCost += s1.cost_usd;
+
+    if (!s1.pass) {
+      counters.stage1Skip++;
+      await deps.state.append({
+        run_id: opts.runId,
+        pair_hash: ph,
+        stage: 'haiku_skip',
+        timestamp: new Date().toISOString(),
+        cost_usd: s1.cost_usd,
+      });
+      return;
+    }
+
+    counters.stage1Pass++;
     await deps.state.append({
       run_id: opts.runId,
       pair_hash: ph,
-      stage: 'haiku_skip',
+      stage: 'haiku_pass',
       timestamp: new Date().toISOString(),
       cost_usd: s1.cost_usd,
     });
-    return;
   }
-
-  counters.stage1Pass++;
-  await deps.state.append({
-    run_id: opts.runId,
-    pair_hash: ph,
-    stage: 'haiku_pass',
-    timestamp: new Date().toISOString(),
-    cost_usd: s1.cost_usd,
-  });
 
   // Pre-call cap check for Stage 2.
   if (counters.totalCost + STAGE2_EST_COST_USD > opts.maxCostUsd) {

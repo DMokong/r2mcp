@@ -16,6 +16,7 @@ import {
   RefusedResponseError,
   SchemaEnforcementError,
   TruncatedResponseError,
+  withBilledCost,
 } from '../../src/providers/errors.js';
 import type { LLMProvider, CompleteResponse } from '../../src/providers/types.js';
 import corpus from './fixtures/synthetic-corpus.json' with { type: 'json' };
@@ -318,6 +319,36 @@ describe('SPEC-046 runExtractor', () => {
     expect(summary.completion_failures?.schema_enforcement_failed).toBe(0);
     expect(summary.error).toBeUndefined();
     expect(summary.total_cost_usd).toBeCloseTo(0.01 + 10 * 0.005, 8);
+  });
+
+  it('trk-q3t0.7: resuming a capped run with a larger budget extracts only what was left', async () => {
+    await seedCorpus();
+    const first = failingFirst([]);
+    const capped = await runExtractor({
+      client: pool, provider: first, dataDir, maxCostUsd: 0.012, contextTopN: 100,
+    });
+    expect(capped).toMatchObject({ hit_cost_cap: true, memories_extracted: 3 });
+
+    const second = failingFirst([]);
+    const resumed = await runWith(second, capped.run_id);
+    expect(resumed.memories_extracted).toBe(7);
+    expect(second.calls()).toBe(7);
+
+    // Resuming the resumed run does not start over.
+    const third = failingFirst([]);
+    await runWith(third, resumed.run_id);
+    expect(third.calls()).toBe(0);
+  });
+
+  it('trk-q3t0.7: a run ended by a provider error reports what was billed', async () => {
+    await seedCorpus();
+    const provider = failingFirst([
+      new SchemaEnforcementError(details),
+      withBilledCost(new Error('upstream 503'), 0) as CompletionError,
+    ]);
+    const summary = await runWith(provider);
+    expect(summary.error).toBe('provider error: upstream 503');
+    expect(summary.total_cost_usd).toBeCloseTo(0.01, 8);
   });
 
   it('AC9: invalid type from LLM produces zero DB rows for that type (parser drops it, valid sibling still inserts)', async () => {

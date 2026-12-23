@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { parseStage1Response, stage1HaikuFilter } from '../../src/edges/stage1-haiku.js';
 import { parseStage2Response, stage2OpusClassify } from '../../src/edges/stage2-opus.js';
 import {
+  billedCost,
   RefusedResponseError,
   SchemaEnforcementError,
   TruncatedResponseError,
@@ -111,5 +112,24 @@ describe('unfinished replies (trk-q3t0.7)', () => {
     const r = await stage1HaikuFilter(p, pair);
     expect(r.pass).toBe(true);
     expect(r.cost_usd).toBeCloseTo(0.03, 8);
+  });
+  it('keeps the cost of a malformed attempt whatever ends the retry', async () => {
+    const bad = { response: '', cost_usd: 0.01, latency_ms: 1 };
+    const cases: Array<[unknown, number]> = [
+      [new RefusedResponseError(at(0.02)), 0.03],
+      [new Error('upstream 503'), 0.01],
+      [null, 0.02], // a second malformed reply
+    ];
+    for (const [then, total] of cases) {
+      const complete = vi.fn().mockResolvedValueOnce(bad);
+      if (then) complete.mockRejectedValueOnce(then);
+      else complete.mockResolvedValueOnce(bad);
+      const err = await stage2OpusClassify(
+        { name: 'anthropic', concurrencyLimit: 1, complete },
+        pair,
+      ).catch((e: unknown) => e);
+      if (then) expect(err).toBe(then);
+      expect(billedCost(err)).toBeCloseTo(total, 8);
+    }
   });
 });

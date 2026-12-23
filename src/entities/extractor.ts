@@ -9,7 +9,7 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { noCompletionFailures, type CompletionFailureCounts } from '../completion-failures.js';
-import { CompletionError } from '../providers/errors.js';
+import { billedCost, CompletionError } from '../providers/errors.js';
 import { completeWithRetry } from '../providers/retry.js';
 import type { CompleteResponse, LLMProvider } from '../providers/types.js';
 import { withLLMCallSpan } from '../telemetry.js';
@@ -113,7 +113,7 @@ export async function runExtractor(opts: RunExtractorOptions): Promise<RunSummar
     memories_seen++;
     if (state.isMemoryTerminal(mem.id)) continue;
     if (total_cost_usd >= opts.maxCostUsd) {
-      state.recordTerminal(mem.id, 'cap_reached');
+      state.recordCapReached(mem.id);
       hit_cost_cap = true;
       continue;
     }
@@ -124,10 +124,10 @@ export async function runExtractor(opts: RunExtractorOptions): Promise<RunSummar
       total_cost_usd += result.cost_usd;
       rawResponse = result.response;
     } catch (e) {
+      total_cost_usd += billedCost(e);
       // The model did not finish this one memory (refused, cut off, malformed):
       // record it and go on, so a single memory cannot abort the run.
       if (e instanceof CompletionError) {
-        total_cost_usd += e.cost_usd;
         completion_failures[e.failure]++;
         if (e.failure === 'refused') state.recordTerminal(mem.id, 'refused');
         else state.recordCompletionFailed(mem.id, e.failure);

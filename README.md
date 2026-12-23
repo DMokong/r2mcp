@@ -574,7 +574,8 @@ Providers raise a named error instead of handing back text that will not parse:
 
 A batch run skips the affected item and carries on. Run summaries count the
 skipped items in `completion_failures`. `--resume` tries truncated and
-schema-failed items again, but not refused ones. A compiled wiki page shows
+schema-failed items again, but not refused ones. It also finishes what a cost cap
+left undone, given a larger `--max-cost`, without repeating paid-for work. A compiled wiki page shows
 `_(synthesis failed: refused)_` in place of the section. Transport errors
 still end the run.
 

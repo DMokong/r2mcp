@@ -30,15 +30,17 @@ describe('StateStore (R6)', () => {
     expect(terminals.size).toBe(1);
   });
 
-  it('treats opus_complete, haiku_skip, cap_reached, rejection_skip as terminal', async () => {
+  it('treats opus_complete, haiku_skip, rejection_skip, refused as terminal', async () => {
     const store = new StateStore(join(tmp, 'state.jsonl'));
-    const terminalStages: StageRecord['stage'][] = ['opus_complete', 'haiku_skip', 'cap_reached', 'rejection_skip'];
+    const terminalStages: StageRecord['stage'][] = ['opus_complete', 'haiku_skip', 'rejection_skip', 'refused'];
     for (const [i, stage] of terminalStages.entries()) {
       await store.append({ run_id: 'r1', pair_hash: `p${i}`, stage, timestamp: new Date().toISOString() });
     }
     await store.append({ run_id: 'r1', pair_hash: 'p99', stage: 'haiku_pass', timestamp: new Date().toISOString() });
+    await store.append({ run_id: 'r1', pair_hash: 'p98', stage: 'cap_reached', timestamp: new Date().toISOString() });
     const terminals = await store.terminalPairs('r1');
     expect(terminals.size).toBe(4);
+    expect(terminals.has('p98')).toBe(false); // a larger budget can finish it
     expect(terminals.has('p99')).toBe(false);
   });
 

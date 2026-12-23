@@ -11,6 +11,7 @@ import { AnthropicProvider } from '../../src/providers/anthropic.js';
 import { ClaudeCodeProvider } from '../../src/providers/claude-code.js';
 import { OpenRouterProvider } from '../../src/providers/openrouter.js';
 import {
+  billedCost,
   CompletionError,
   RefusedResponseError,
   SchemaEnforcementError,
@@ -235,6 +236,17 @@ describe('completeWithRetry', () => {
       expect(call).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('keeps the cost of a paid attempt when the retry dies in transport', async () => {
+    const transport = new Error('upstream 503');
+    const call = vi
+      .fn()
+      .mockRejectedValueOnce(new SchemaEnforcementError(details))
+      .mockRejectedValueOnce(transport);
+    const err = await caught(completeWithRetry(call));
+    expect(err).toBe(transport); // same error, so callers classify it as before
+    expect(billedCost(err)).toBeCloseTo(0.01, 8);
+  });
 
   it('leaves transport errors to the caller', async () => {
     const call = vi.fn().mockRejectedValue(new Error('upstream 503'));

@@ -41,7 +41,19 @@ entries reference the internal spec numbers that shipped them.
   or claude CLI envelope is no longer taken for the model's answer.
 - **Entity extraction accepts a fenced reply** (trk-q3t0.7), as stage 2 already did.
 - **`classify-edges` reports a provider failure** (trk-q3t0.7) instead of dying on an unhandled
-  promise rejection.
+  promise rejection. It lets calls already sent finish, and writes a run summary with the error.
+- **A run that hit its cost cap can be resumed** (trk-q3t0.7): `cap_reached` counted as finished,
+  so `--resume` with a larger budget did nothing. Stage 1 results already paid for are reused, and
+  resuming a resumed entity extraction no longer starts over.
+- **Billed cost is never dropped** (trk-q3t0.7): when a retry ends in an error, the attempts
+  before it still count in run totals and toward `--max-cost`.
+
+### Security
+
+- **Private working directory for slim claude-code calls** (trk-q3t0.7): they ran in
+  `<tmpdir>/r2mcp-claude-slim`, a name another local user could prepare with a project hook on
+  systems with a shared temp directory. Each process now makes its own directory with mode 0700,
+  checks it before every call, and removes it at exit.
 
 ### Added
 

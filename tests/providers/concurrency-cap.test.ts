@@ -36,7 +36,7 @@ function makeDeps(opts: {
   const stateStub: StateStore = {
     append: vi.fn(async () => { /* no-op */ }),
     markActiveRun: vi.fn(async () => { /* no-op */ }),
-    terminalPairs: vi.fn(async () => new Set<string>()),
+    progress: vi.fn(async () => ({ terminal: new Set<string>(), stage1Passed: new Set<string>() })),
   } as unknown as StateStore;
   const summaryWriter: RunSummaryWriter = {
     write: vi.fn(async (s: RunSummary) => { writes.push(s); return 'mock'; }),
@@ -99,7 +99,7 @@ describe('runClassifier concurrency cap (D.AC8)', () => {
     const stateStub: StateStore = {
       append: vi.fn(async () => { /* no-op */ }),
       markActiveRun: vi.fn(async () => { /* no-op */ }),
-      terminalPairs: vi.fn(async () => new Set<string>()),
+      progress: vi.fn(async () => ({ terminal: new Set<string>(), stage1Passed: new Set<string>() })),
     } as unknown as StateStore;
     const summaryWriter: RunSummaryWriter = {
       write: vi.fn(async (s: RunSummary) => { writes.push(s); return 'mock'; }),

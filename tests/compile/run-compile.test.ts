@@ -13,7 +13,7 @@ import {
   levenshteinRatio,
   stripForBodyComparison,
 } from '../../src/compiler/frontmatter.js';
-import { RefusedResponseError, TruncatedResponseError } from '../../src/providers/errors.js';
+import { billedCost, RefusedResponseError, TruncatedResponseError } from '../../src/providers/errors.js';
 import type { LLMProvider, ProviderName } from '../../src/providers/types.js';
 import type { CompileManifest, MemoryForCompile, Tier } from '../../src/compiler/types.js';
 
@@ -422,5 +422,22 @@ describe('runCompile — a section the model does not finish (trk-q3t0.7)', () =
     expect(file).toContain('The project began\n\n_(synthesis failed: truncated)_');
     expect(file).toContain('## Timeline');
     expect(summary.completion_failures?.truncated).toBe(1);
+  });
+
+  it('reports everything billed when a transport error ends the compile', async () => {
+    const provider = mockProvider('anthropic', { costPerCall: 0.005 });
+    (provider.complete as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({ response: 'prose', cost_usd: 0.005, latency_ms: 1 })
+      .mockRejectedValueOnce(new Error('upstream 503'));
+    const err = await runCompile(baseOpts({ tier: 'preferences' }), {
+      provider,
+      loadMemories: async () => [
+        memory('m1', 'preferences', ['alpha']),
+        memory('m2', 'preferences', ['beta']),
+      ],
+      fs: mockFs(),
+    }).catch((e: unknown) => e);
+    expect((err as Error).message).toBe('upstream 503');
+    expect(billedCost(err)).toBeCloseTo(0.005, 8);
   });
 });

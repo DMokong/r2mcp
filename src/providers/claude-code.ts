@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { completionErrorFor } from './errors.js';
@@ -77,8 +77,42 @@ export function concurrencyFromEnv(env: NodeJS.ProcessEnv = process.env): number
   return Number.isInteger(n) && n >= 1 && n <= MAX_CONCURRENCY ? n : DEFAULT_CONCURRENCY;
 }
 
-function defaultSlimCwd(): string {
-  return join(tmpdir(), 'r2mcp-claude-slim');
+/**
+ * The directory slim calls run from: private to this user, made once per
+ * process and removed at exit. Project settings are enabled for slim calls and
+ * can hold hooks, so anyone able to write here could run code as this user.
+ * That rules out a predictable name in a shared temp directory. The check on
+ * reuse covers a temp cleaner removing the directory during a long run, after
+ * which its name is free for others.
+ */
+let slimDir: string | null = null;
+
+function privateSlimCwd(): string {
+  if (slimDir && isPrivateAndEmpty(slimDir)) return slimDir;
+  const dir = mkdtempSync(join(tmpdir(), 'r2mcp-claude-slim-')); // mode 0700
+  process.once('exit', () => rmSync(dir, { recursive: true, force: true }));
+  slimDir = dir;
+  return dir;
+}
+
+function slimCwd(override?: string): string {
+  if (!override) return privateSlimCwd();
+  mkdirSync(override, { recursive: true });
+  return override;
+}
+
+function isPrivateAndEmpty(dir: string): boolean {
+  try {
+    const stat = lstatSync(dir); // not stat: a symlink must not pass
+    return (
+      stat.isDirectory() &&
+      stat.uid === (process.getuid?.() ?? stat.uid) &&
+      (process.platform === 'win32' || (stat.mode & 0o077) === 0) &&
+      readdirSync(dir).length === 0
+    );
+  } catch {
+    return false;
+  }
 }
 
 export interface ClaudeCodeOptions {
@@ -90,7 +124,10 @@ export interface ClaudeCodeOptions {
   runTimeoutMs?: number;
   /** Run calls without the Claude Code project harness. Default: true unless R2MCP_CLAUDE_SLIM=0. */
   slim?: boolean;
-  /** Empty directory slim calls run from. Default: `<os tmpdir>/r2mcp-claude-slim`. */
+  /**
+   * Directory slim calls run from, created if missing. Must not be writable by
+   * other users. Default: a private temporary directory, removed at exit.
+   */
   slimCwd?: string;
   /** Parallel subprocess cap. Default: R2MCP_CLAUDE_CONCURRENCY, else 2. */
   concurrencyLimit?: number;
@@ -106,7 +143,7 @@ export class ClaudeCodeProvider implements LLMProvider {
   private readonly spawnFn: typeof spawn;
   private readonly runTimeoutMs: number;
   private readonly slim: boolean;
-  private readonly slimCwd: string;
+  private readonly slimCwd?: string;
 
   constructor(opts: ClaudeCodeOptions = {}) {
     // Resolution precedence: explicit opts.binary → R2MCP_CLAUDE_BIN env →
@@ -117,7 +154,7 @@ export class ClaudeCodeProvider implements LLMProvider {
     this.spawnFn = opts.spawnFn ?? spawn;
     this.runTimeoutMs = opts.runTimeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
     this.slim = opts.slim ?? slimFromEnv();
-    this.slimCwd = opts.slimCwd ?? defaultSlimCwd();
+    this.slimCwd = opts.slimCwd;
     this.concurrencyLimit = opts.concurrencyLimit ?? concurrencyFromEnv();
   }
 
@@ -139,7 +176,7 @@ export class ClaudeCodeProvider implements LLMProvider {
         this.binary,
         args,
         this.runTimeoutMs,
-        this.slim ? this.slimCwd : undefined,
+        this.slim ? slimCwd(this.slimCwd) : undefined,
       );
     } catch (err) {
       // An unfinished reply may also exit non-zero; the envelope tells them apart.
@@ -188,7 +225,7 @@ export async function probeClaudeCode(
       binary,
       args,
       timeoutMs,
-      slim ? (opts.slimCwd ?? defaultSlimCwd()) : undefined,
+      slim ? slimCwd(opts.slimCwd) : undefined,
     );
     const parsed = parseClaudeJson(out);
     return typeof parsed.text === 'string';
@@ -257,7 +294,6 @@ function runClaude(
   return new Promise<string>((resolve, reject) => {
     let child: ChildProcess;
     try {
-      if (cwd) mkdirSync(cwd, { recursive: true });
       child = spawnFn(binary, args, { stdio: ['ignore', 'pipe', 'pipe'], ...(cwd ? { cwd } : {}) });
     } catch (err) {
       reject(wrapSpawnError(err instanceof Error ? err : new Error(String(err)), binary));

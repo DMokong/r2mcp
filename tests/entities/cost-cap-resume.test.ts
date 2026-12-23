@@ -23,7 +23,7 @@ describe('SPEC-046 R5 EntityState (cost cap + resume)', () => {
   it('isMemoryTerminal returns true for previously recorded memories in the supplied run_id (AC5)', () => {
     const a = new EntityState({ runId: 'run-A', dataDir });
     a.recordTerminal('mem-a', 'extracted');
-    a.recordTerminal('mem-b', 'cap_reached');
+    a.recordTerminal('mem-b', 'refused');
     a.close();
 
     const b = new EntityState({ runId: 'run-B', dataDir, resumeFrom: 'run-A' });
@@ -40,6 +40,14 @@ describe('SPEC-046 R5 EntityState (cost cap + resume)', () => {
     const obj = JSON.parse(line);
     expect(obj.status).toBe('parse_failed');
     expect(obj.raw.length).toBe(2048);
+  });
+
+  it('cap_reached memories are NOT terminal (a larger budget can finish them)', () => {
+    const s1 = new EntityState({ runId: 'r1', dataDir });
+    s1.recordCapReached('mem-z');
+    s1.close();
+    const s2 = new EntityState({ runId: 'r2', dataDir, resumeFrom: 'r1' });
+    expect(s2.isMemoryTerminal('mem-z')).toBe(false);
   });
 
   it('parse_failed memories are NOT terminal (will retry on next run)', () => {

@@ -1,5 +1,10 @@
 import { effortFor, resolveModelTier } from '../model-tier.js';
-import { CompletionError, TruncatedResponseError } from '../providers/errors.js';
+import {
+  billedCost,
+  CompletionError,
+  TruncatedResponseError,
+  withBilledCost,
+} from '../providers/errors.js';
 import { completeWithRetry } from '../providers/retry.js';
 import type { LLMProvider } from '../providers/types.js';
 import { withLLMCallSpan } from '../telemetry.js';
@@ -43,8 +48,9 @@ export async function synthesize(
     costMeter.totalCostUsd += result.cost_usd;
     return { prose: result.response.trim(), cost_usd: result.cost_usd };
   } catch (err) {
-    if (!(err instanceof CompletionError)) throw err;
-    costMeter.totalCostUsd += err.cost_usd;
+    costMeter.totalCostUsd += billedCost(err);
+    // The compile ends here; the error reports what the whole run was billed.
+    if (!(err instanceof CompletionError)) throw withBilledCost(err, costMeter.totalCostUsd);
     if (costMeter.failures) costMeter.failures[err.failure]++;
     const partial = err instanceof TruncatedResponseError ? err.partial.trim() : '';
     const note = `_(synthesis failed: ${err.failure})_`;

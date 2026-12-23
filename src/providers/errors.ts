@@ -116,3 +116,20 @@ export function completionErrorFor(
       return null;
   }
 }
+
+/** What the calls behind a failure cost, as recorded by withBilledCost(). */
+export function billedCost(err: unknown): number {
+  const cost = (err as { cost_usd?: unknown } | null | undefined)?.cost_usd;
+  return typeof cost === 'number' ? cost : 0;
+}
+
+/**
+ * Record on an error the total cost of everything billed before it was thrown,
+ * earlier attempts included. Returns the same error, so callers can still tell
+ * a transport error from a CompletionError.
+ */
+export function withBilledCost(err: unknown, total: number): unknown {
+  if (total === 0) return err;
+  const error = err instanceof Error ? err : new Error(String(err));
+  return Object.assign(error, { cost_usd: total });
+}

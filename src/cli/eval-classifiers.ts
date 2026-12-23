@@ -43,6 +43,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { loadEnvFile } from '../env.js';
+import { billedCost } from '../providers/errors.js';
 import { selectProvider, ProviderUnavailableError } from '../providers/index.js';
 import { stage1HaikuFilter } from '../edges/stage1-haiku.js';
 import { stage2OpusClassify, STAGE2_RELATIONS } from '../edges/stage2-opus.js';
@@ -197,6 +198,7 @@ function emptyJudgments(mode: GroundTruthMode): BackendJudgments {
 }
 
 function recordFailure(out: BackendJudgments, pairId: string, err: unknown): void {
+  out.totalCostUsd += billedCost(err);
   const message = err instanceof Error ? err.message : String(err);
   out.failures.push({ pairId, message: message.slice(0, 200) });
   process.stderr.write(`judgment failed for ${pairId}: ${message.slice(0, 120)}\n`);

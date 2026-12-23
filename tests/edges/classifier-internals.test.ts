@@ -1,11 +1,15 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runClassifier, type ClassifierDeps } from '../../src/edges/classifier.js';
 import { StateStore, RunSummaryWriter } from '../../src/edges/state.js';
 import type { CandidatePair } from '../../src/edges/candidate-pairs.js';
-import { RefusedResponseError, TruncatedResponseError } from '../../src/providers/errors.js';
+import {
+  RefusedResponseError,
+  TruncatedResponseError,
+  withBilledCost,
+} from '../../src/providers/errors.js';
 
 let tmp: string;
 beforeEach(() => { tmp = mkdtempSync(join(tmpdir(), 'edges-cls-')); });
@@ -202,5 +206,77 @@ describe('runClassifier — a pair the model does not finish (trk-q3t0.7)', () =
     await expect(
       runClassifier({ runId: 'r1', maxCostUsd: 1, dryRun: false }, deps),
     ).rejects.toThrow('upstream 503');
+  });
+});
+
+describe('runClassifier — resuming a run that hit its cost cap (trk-q3t0.7)', () => {
+  const pairs: CandidatePair[] = [
+    { from_id: 'a', to_id: 'b', shared_topics: ['t'], shared_people: [] },
+    { from_id: 'a', to_id: 'c', shared_topics: ['t'], shared_people: [] },
+    { from_id: 'b', to_id: 'c', shared_topics: ['t'], shared_people: [] },
+  ];
+
+  it('finishes the capped pair with a larger budget, without paying for its stage 1 again', async () => {
+    const deps = makeDeps({
+      findCandidatePairs: vi.fn().mockResolvedValue(pairs),
+      stage1Filter: vi.fn().mockResolvedValue({ pass: true, comment: '', cost_usd: 0.001 }),
+      stage2Classify: vi.fn().mockResolvedValue({
+        kind: 'classified', relation: 'supports', confidence: 0.9, rationale: 'r', cost_usd: 0.02,
+      }),
+    });
+    // Pair 1 costs 0.021. Pair 2 pays for stage 1, then stage 2 would pass the cap.
+    const first = await runClassifier({ runId: 'r1', maxCostUsd: 0.03, dryRun: false }, deps);
+    expect(first).toMatchObject({ hit_cost_cap: true, edges_written: 1, stage1_total: 2 });
+
+    const second = await runClassifier({ runId: 'r1', maxCostUsd: 1, dryRun: false }, deps);
+    expect(second.edges_written).toBe(2);
+    expect(deps.stage1Filter).toHaveBeenCalledTimes(3); // once per pair over both runs
+    expect(deps.stage2Classify).toHaveBeenCalledTimes(3);
+    expect(second.total_cost_usd).toBeCloseTo(0.001 + 2 * 0.02, 8);
+    expect(second.stage1_pass + second.stage1_skip).toBe(second.stage1_total);
+
+    const third = await runClassifier({ runId: 'r1', maxCostUsd: 1, dryRun: false }, deps);
+    expect(third.total_cost_usd).toBe(0);
+  });
+});
+
+describe('runClassifier — cost of a run that aborts (trk-q3t0.7)', () => {
+  it('writes a summary with everything billed, then rethrows', async () => {
+    const deps = makeDeps({
+      findCandidatePairs: vi.fn().mockResolvedValue([
+        { from_id: 'a', to_id: 'b', shared_topics: ['t'], shared_people: [] },
+      ]),
+      stage1Filter: vi.fn().mockResolvedValue({ pass: true, comment: '', cost_usd: 0.001 }),
+      stage2Classify: vi.fn().mockRejectedValue(withBilledCost(new Error('upstream 503'), 0.02)),
+    });
+    await expect(
+      runClassifier({ runId: 'r1', maxCostUsd: 1, dryRun: false }, deps),
+    ).rejects.toThrow('upstream 503');
+    const summary = JSON.parse(readFileSync(join(tmp, 'runs', 'r1.json'), 'utf-8'));
+    expect(summary.error).toContain('upstream 503');
+    expect(summary.total_cost_usd).toBeCloseTo(0.021, 8);
+  });
+
+  it('lets the calls already in flight finish and counts them', async () => {
+    let calls = 0;
+    const deps = makeDeps({
+      concurrencyLimit: 2,
+      findCandidatePairs: vi.fn().mockResolvedValue([
+        { from_id: 'a', to_id: 'b', shared_topics: ['t'], shared_people: [] },
+        { from_id: 'a', to_id: 'c', shared_topics: ['t'], shared_people: [] },
+        { from_id: 'b', to_id: 'c', shared_topics: ['t'], shared_people: [] },
+      ]),
+      stage1Filter: vi.fn(async () => {
+        if (++calls === 1) throw new Error('upstream 503');
+        await new Promise((r) => setTimeout(r, 20));
+        return { pass: false, comment: '', cost_usd: 0.004 };
+      }),
+    });
+    await expect(
+      runClassifier({ runId: 'r1', maxCostUsd: 1, dryRun: false }, deps),
+    ).rejects.toThrow('upstream 503');
+    expect(calls).toBe(2); // nothing new was started after the failure
+    const summary = JSON.parse(readFileSync(join(tmp, 'runs', 'r1.json'), 'utf-8'));
+    expect(summary.total_cost_usd).toBeCloseTo(0.004, 8);
   });
 });
