@@ -6,31 +6,52 @@ import { asMcpResponse } from '../mcp-response.js';
 import type { RememberContext } from './types.js';
 
 const DESCRIPTION =
-  'Store, update, or archive a memory in the long-term memory system. Response includes a next_tools[] array of {name, usage, why} suggested follow-ups (may be empty).';
+  'Store, update, or archive a memory in the long-term memory system. Check for an existing memory on the topic with recall or search first: ADD if there is none, UPDATE or ARCHIVE it by target_id if there is. Response includes a next_tools[] array of {name, usage, why} suggested follow-ups (may be empty).';
 
 export function registerRemember(server: McpServer, ctx: RememberContext): void {
   server.tool(
     'remember',
     ctx.description ?? DESCRIPTION,
     {
-      operation: z.enum(['ADD', 'UPDATE', 'ARCHIVE', 'REJECTION', 'NOOP']),
-      tier: z.enum(['preferences', 'project-context', 'conversations']),
-      content: z.string(),
+      operation: z
+        .enum(['ADD', 'UPDATE', 'ARCHIVE', 'REJECTION', 'NOOP'])
+        .describe(
+          'ADD: store something new; text identical to a stored memory only refreshes that memory. ' +
+            'UPDATE: overwrite memory target_id with this content, tier and metadata; fields left out are cleared, not kept. ' +
+            'ARCHIVE: retire memory target_id because it no longer holds; recall stops returning it, and non-empty content is stored as its replacement. ' +
+            'REJECTION: store an approach the user turned down, with the reason; recall leaves these out. ' +
+            'NOOP: store nothing.',
+        ),
+      tier: z
+        .enum(['preferences', 'project-context', 'conversations'])
+        .describe(
+          'preferences: how the user wants things done, decisions with their rationale, corrections. ' +
+            'project-context: what exists and its state (architecture, systems, work in progress). ' +
+            'conversations: continuity between sessions (open threads, things mentioned in passing).',
+        ),
+      content: z
+        .string()
+        .describe(
+          'The memory text, understandable on its own. For ARCHIVE, the replacement memory, or an empty string to archive without one.',
+        ),
       metadata: z.object({
-        type: z.enum([
-          'preference',
-          'decision',
-          'context',
-          'relationship',
-          'observation',
-          'rejection',
-        ]),
-        topics: z.array(z.string()).optional(),
-        people: z.array(z.string()).optional(),
-        section: z.string().optional(),
-        date: z.string().optional(),
+        type: z
+          .enum(['preference', 'decision', 'context', 'relationship', 'observation', 'rejection'])
+          .describe('Kind of memory. Stored as rejection whatever is given for REJECTION.'),
+        topics: z.array(z.string()).optional().describe('1-3 short lowercase tags'),
+        people: z
+          .array(z.string())
+          .optional()
+          .describe('People the memory is about; search finds them with filter.persons'),
+        section: z.string().optional().describe('Heading to group the memory under'),
+        date: z.string().optional().describe('YYYY-MM-DD the memory refers to'),
       }),
-      target_id: z.string().optional(),
+      target_id: z
+        .string()
+        .optional()
+        .describe(
+          'Id of the memory to change. Required for UPDATE and ARCHIVE, which do nothing without it; get it from recall, search, or an earlier remember response. Ignored by the other operations.',
+        ),
       scope: z
         .string()
         .optional()

@@ -1,6 +1,6 @@
 import type { LLMProvider } from '../providers/types.js';
 import { withLLMCallSpan } from '../telemetry.js';
-import { resolveModelTier } from '../model-tier.js';
+import { effortFor, resolveModelTier } from '../model-tier.js';
 import { completeAndParse } from './parse-retry.js';
 
 export interface PairForFilter {
@@ -27,7 +27,9 @@ Reply with one line in this exact format:
 
 Say YES if they could plausibly be connected in any of these ways: one supports, contradicts, updates, replaces, refines, or depends on the other, or both are about the same specific subject, project, decision, or tool. Say NO only when they are clearly about different things. When unsure, say YES — the next stage makes the exact call and can still reject the pair. Reply with ONLY the single line — no other text.`;
 
-const STAGE1_MAX_OUTPUT_TOKENS = 64;
+// Thinking counts toward the cap: 62-77 tokens measured on Sonnet 5.6 at medium
+// effort for a one-line verdict (trk-q3t0.7).
+const STAGE1_MAX_OUTPUT_TOKENS = 4096;
 
 export function parseStage1Response(text: string): { pass: boolean; comment: string } {
   // trk-6qd: models often wrap the verdict (multi-line reasons, **bold**, a
@@ -65,6 +67,7 @@ export async function stage1HaikuFilter(
           system: STAGE1_SYSTEM,
           prompt: userPrompt,
           max_tokens: STAGE1_MAX_OUTPUT_TOKENS,
+          effort: effortFor('classify-edges-stage1'),
         }),
       ),
     parseStage1Response,

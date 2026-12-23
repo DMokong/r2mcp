@@ -2,8 +2,9 @@
 //
 // These started as the design.md §6 texts, verbatim as the starting draft.
 // They exist as profile-specific OVERRIDES rather than replacements: the
-// stdio texts in src/register/<tool>.ts stay byte-identical (AC6), and only
-// the remote entry point passes these through ToolContext.description.
+// stdio texts live in src/register/<tool>.ts, and only the remote entry point
+// passes these through ToolContext.description. Parameter descriptions are
+// shared by both profiles.
 //
 // Why they read differently from the stdio texts: chat connectors do not
 // reliably surface the server's `initialize` instructions, so each description

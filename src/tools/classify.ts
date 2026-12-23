@@ -9,6 +9,7 @@
  * works for both dev (tsx + .ts) and prod (node + dist/.js) consumers.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
+import type { CompletionFailureCounts } from '../completion-failures.js';
 import { resolveCliCommand } from './spawn-cli.js';
 
 export interface ClassifyToolInput {
@@ -37,6 +38,7 @@ export interface ClassifySummary {
   edges_written: number;
   total_cost_usd: number;
   hit_cost_cap: boolean;
+  completion_failures?: CompletionFailureCounts;
   error?: string;
 }
 

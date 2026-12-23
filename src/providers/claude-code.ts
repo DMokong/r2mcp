@@ -1,4 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { completionErrorFor } from './errors.js';
 import type {
   CompleteRequest,
   CompleteResponse,
@@ -21,15 +25,95 @@ import type {
 // Map logical models to the model identifiers Claude Code's CLI accepts.
 // claw-x1mg: keep these on the LATEST generation of each tier — a stale id
 // here is invisible until a job fails at runtime. Validated against the
-// installed CLI on 2026-08-09.
+// installed CLI on 2026-12-24.
 const MODEL_IDS: Record<LogicalModel, string> = {
-  haiku: 'claude-haiku-4-5',
-  opus: 'claude-opus-5',
-  sonnet: 'claude-sonnet-5',
+  haiku: 'claude-haiku-5-5',
+  opus: 'claude-opus-5-6',
+  sonnet: 'claude-sonnet-5-6',
 };
 
 const DEFAULT_PROBE_TIMEOUT_MS = 5_000;
 const DEFAULT_RUN_TIMEOUT_MS = 120_000;
+const DEFAULT_CONCURRENCY = 2;
+const MAX_CONCURRENCY = 16;
+
+/**
+ * Slim harness (trk-72v). The provider's prompt is self-contained — the system
+ * section is inlined as `[SYSTEM]…[/SYSTEM]` — so everything Claude Code loads
+ * around it is overhead: the working directory's CLAUDE.md, settings hooks,
+ * plugins, MCP servers, tool schemas and the default agent system prompt.
+ * Measured from a real workspace (2026-09-15): ~44K cache-write + ~19K
+ * cache-read tokens per call with the harness, 2–5K without, the same answers
+ * on classify/extract prompts, ~4x faster, and no session transcript written
+ * per call. Slim calls run from an empty directory outside any project so no
+ * CLAUDE.md is discovered.
+ *
+ * `--bare` is deliberately not used: it never reads OAuth/keychain
+ * credentials, which is how the Max plan authenticates.
+ */
+export const SLIM_SYSTEM_PROMPT =
+  "You are a precise text-processing function. Follow the user's instructions exactly and output only what they ask for.";
+
+export const SLIM_ARGS: readonly string[] = [
+  '--setting-sources',
+  'project',
+  '--strict-mcp-config',
+  '--tools',
+  '',
+  '--disable-slash-commands',
+  '--no-session-persistence',
+  '--system-prompt',
+  SLIM_SYSTEM_PROMPT,
+];
+
+/** Slim unless `R2MCP_CLAUDE_SLIM=0`. */
+export function slimFromEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.R2MCP_CLAUDE_SLIM !== '0';
+}
+
+/** `R2MCP_CLAUDE_CONCURRENCY` when it is an integer in 1..16, else 2 (D.R6). */
+export function concurrencyFromEnv(env: NodeJS.ProcessEnv = process.env): number {
+  const n = Number(env.R2MCP_CLAUDE_CONCURRENCY);
+  return Number.isInteger(n) && n >= 1 && n <= MAX_CONCURRENCY ? n : DEFAULT_CONCURRENCY;
+}
+
+/**
+ * The directory slim calls run from: private to this user, made once per
+ * process and removed at exit. Project settings are enabled for slim calls and
+ * can hold hooks, so anyone able to write here could run code as this user.
+ * That rules out a predictable name in a shared temp directory. The check on
+ * reuse covers a temp cleaner removing the directory during a long run, after
+ * which its name is free for others.
+ */
+let slimDir: string | null = null;
+
+function privateSlimCwd(): string {
+  if (slimDir && isPrivateAndEmpty(slimDir)) return slimDir;
+  const dir = mkdtempSync(join(tmpdir(), 'r2mcp-claude-slim-')); // mode 0700
+  process.once('exit', () => rmSync(dir, { recursive: true, force: true }));
+  slimDir = dir;
+  return dir;
+}
+
+function slimCwd(override?: string): string {
+  if (!override) return privateSlimCwd();
+  mkdirSync(override, { recursive: true });
+  return override;
+}
+
+function isPrivateAndEmpty(dir: string): boolean {
+  try {
+    const stat = lstatSync(dir); // not stat: a symlink must not pass
+    return (
+      stat.isDirectory() &&
+      stat.uid === (process.getuid?.() ?? stat.uid) &&
+      (process.platform === 'win32' || (stat.mode & 0o077) === 0) &&
+      readdirSync(dir).length === 0
+    );
+  } catch {
+    return false;
+  }
+}
 
 export interface ClaudeCodeOptions {
   /** Override the binary name (tests use this to point at a stub). */
@@ -38,16 +122,28 @@ export interface ClaudeCodeOptions {
   spawnFn?: typeof spawn;
   /** Per-call timeout in milliseconds. Default 120s. */
   runTimeoutMs?: number;
+  /** Run calls without the Claude Code project harness. Default: true unless R2MCP_CLAUDE_SLIM=0. */
+  slim?: boolean;
+  /**
+   * Directory slim calls run from, created if missing. Must not be writable by
+   * other users. Default: a private temporary directory, removed at exit.
+   */
+  slimCwd?: string;
+  /** Parallel subprocess cap. Default: R2MCP_CLAUDE_CONCURRENCY, else 2. */
+  concurrencyLimit?: number;
 }
 
 export class ClaudeCodeProvider implements LLMProvider {
   readonly name: ProviderName = 'claude-code';
-  // Subprocess overhead — keep this conservative. D.R6.
-  readonly concurrencyLimit = 2;
+  // Subprocess overhead — keep this conservative by default (D.R6). Slim calls
+  // are light enough that operators may raise it via R2MCP_CLAUDE_CONCURRENCY.
+  readonly concurrencyLimit: number;
 
   private readonly binary: string;
   private readonly spawnFn: typeof spawn;
   private readonly runTimeoutMs: number;
+  private readonly slim: boolean;
+  private readonly slimCwd?: string;
 
   constructor(opts: ClaudeCodeOptions = {}) {
     // Resolution precedence: explicit opts.binary → R2MCP_CLAUDE_BIN env →
@@ -57,6 +153,9 @@ export class ClaudeCodeProvider implements LLMProvider {
     this.binary = opts.binary ?? process.env.R2MCP_CLAUDE_BIN ?? 'claude';
     this.spawnFn = opts.spawnFn ?? spawn;
     this.runTimeoutMs = opts.runTimeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
+    this.slim = opts.slim ?? slimFromEnv();
+    this.slimCwd = opts.slimCwd;
+    this.concurrencyLimit = opts.concurrencyLimit ?? concurrencyFromEnv();
   }
 
   async complete(req: CompleteRequest): Promise<CompleteResponse> {
@@ -67,8 +166,24 @@ export class ClaudeCodeProvider implements LLMProvider {
       '--output-format=json',
       '--model',
       MODEL_IDS[req.model],
+      ...(req.effort ? ['--effort', req.effort] : []),
+      ...(this.slim ? SLIM_ARGS : []),
     ];
-    const stdout = await runClaude(this.spawnFn, this.binary, args, this.runTimeoutMs);
+    let stdout: string;
+    try {
+      stdout = await runClaude(
+        this.spawnFn,
+        this.binary,
+        args,
+        this.runTimeoutMs,
+        this.slim ? slimCwd(this.slimCwd) : undefined,
+      );
+    } catch (err) {
+      // An unfinished reply may also exit non-zero; the envelope tells them apart.
+      if (err instanceof ClaudeExitError) throwIfUnfinished(err.stdout);
+      throw err;
+    }
+    throwIfUnfinished(stdout);
     const parsed = parseClaudeJson(stdout);
     return {
       response: parsed.text,
@@ -95,13 +210,23 @@ export async function probeClaudeCode(
     binary?: string;
     spawnFn?: typeof spawn;
     timeoutMs?: number;
+    slim?: boolean;
+    slimCwd?: string;
   } = {},
 ): Promise<boolean> {
   const binary = opts.binary ?? process.env.R2MCP_CLAUDE_BIN ?? 'claude';
   const spawnFn = opts.spawnFn ?? spawn;
   const timeoutMs = opts.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+  const slim = opts.slim ?? slimFromEnv();
+  const args = ['-p', 'ok', '--output-format=json', ...(slim ? SLIM_ARGS : [])];
   try {
-    const out = await runClaude(spawnFn, binary, ['-p', 'ok', '--output-format=json'], timeoutMs);
+    const out = await runClaude(
+      spawnFn,
+      binary,
+      args,
+      timeoutMs,
+      slim ? slimCwd(opts.slimCwd) : undefined,
+    );
     const parsed = parseClaudeJson(out);
     return typeof parsed.text === 'string';
   } catch {
@@ -124,16 +249,52 @@ function wrapSpawnError(err: Error, binary: string): Error {
   );
 }
 
+/** A non-zero exit, with whatever the CLI had already printed. */
+class ClaudeExitError extends Error {
+  constructor(
+    message: string,
+    readonly stdout: string,
+  ) {
+    super(message);
+    this.name = 'ClaudeExitError';
+  }
+}
+
+/**
+ * Throw when the envelope says the model did not finish its reply, or that the
+ * `result` text is an error report rather than a reply. Output that is not an
+ * envelope is left for the caller to report.
+ */
+function throwIfUnfinished(stdout: string): void {
+  let envelope: { stop_reason?: unknown; is_error?: unknown; result?: unknown } | null;
+  try {
+    envelope = JSON.parse(stdout);
+  } catch {
+    return;
+  }
+  const text = typeof envelope?.result === 'string' ? envelope.result : '';
+  const failure = completionErrorFor(envelope?.stop_reason, {
+    provider: 'claude-code',
+    cost_usd: 0,
+    partial: text,
+  });
+  if (failure) throw failure;
+  if (envelope?.is_error === true) {
+    throw new Error(`claude reported an error: ${text.slice(0, 500)}`);
+  }
+}
+
 function runClaude(
   spawnFn: typeof spawn,
   binary: string,
   args: string[],
   timeoutMs: number,
+  cwd?: string,
 ): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     let child: ChildProcess;
     try {
-      child = spawnFn(binary, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      child = spawnFn(binary, args, { stdio: ['ignore', 'pipe', 'pipe'], ...(cwd ? { cwd } : {}) });
     } catch (err) {
       reject(wrapSpawnError(err instanceof Error ? err : new Error(String(err)), binary));
       return;
@@ -164,7 +325,10 @@ function runClaude(
       if (timedOut) return reject(new Error(`claude timed out after ${timeoutMs}ms`));
       if (code !== 0) {
         return reject(
-          new Error(`claude exited ${code} (signal=${signal}): ${stderr.slice(0, 500)}`),
+          new ClaudeExitError(
+            `claude exited ${code} (signal=${signal}): ${stderr.slice(0, 500)}`,
+            stdout,
+          ),
         );
       }
       resolve(stdout);

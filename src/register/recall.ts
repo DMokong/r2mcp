@@ -18,7 +18,7 @@ export function registerRecall(server: McpServer, ctx: ToolContext): void {
         .optional()
         .default('')
         .describe(
-          'Free-text query. Optional when `entity` is provided — SPEC-046 entity-only recall short-circuits without a query.',
+          'Free-text query. Optional when `entity` is provided — the memories linked to that entity are returned without a query.',
         ),
       top_k: z.number().optional().default(10),
       tier: z.enum(['preferences', 'project-context', 'conversations']).optional(),
@@ -52,7 +52,7 @@ export function registerRecall(server: McpServer, ctx: ToolContext): void {
         .string()
         .optional()
         .describe(
-          'SPEC-046: filter results to memories linked to this entity (canonical_name or alias; case-insensitive). When set, response adds entity_resolved/entity_id and per-result entity_links.',
+          'Filter results to memories linked to this entity (canonical_name or alias; case-insensitive). When set, response adds entity_resolved/entity_id and per-result entity_links.',
         ),
       all_scopes: z
         .boolean()

@@ -18,7 +18,10 @@ export function registerSearch(server: McpServer, ctx: ToolContext): void {
           type: z.string().optional(),
           tier: z.string().optional(),
           topics: z.array(z.string()).optional(),
-          persons: z.array(z.string()).optional(),
+          persons: z
+            .array(z.string())
+            .optional()
+            .describe('Match memories stored with any of these names in metadata.people'),
           created_after: z.string().optional(),
           created_before: z.string().optional(),
         })

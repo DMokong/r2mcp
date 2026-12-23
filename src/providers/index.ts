@@ -17,6 +17,7 @@ import type { LLMProvider, ProviderName } from './types.js';
 export type {
   CompleteRequest,
   CompleteResponse,
+  Effort,
   LLMProvider,
   LogicalModel,
   ProviderName,
@@ -25,7 +26,14 @@ export { AnthropicProvider } from './anthropic.js';
 export { ClaudeCodeProvider, probeClaudeCode } from './claude-code.js';
 export { OpenRouterProvider } from './openrouter.js';
 export { Semaphore } from './semaphore.js';
-export { ProviderUnavailableError, NO_PROVIDER_AVAILABLE_MESSAGE } from './errors.js';
+export {
+  CompletionError,
+  NO_PROVIDER_AVAILABLE_MESSAGE,
+  ProviderUnavailableError,
+  RefusedResponseError,
+  SchemaEnforcementError,
+  TruncatedResponseError,
+} from './errors.js';
 
 const PROVIDER_NAMES: ReadonlyArray<ProviderName> = ['anthropic', 'claude-code', 'openrouter'];
 

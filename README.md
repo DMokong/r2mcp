@@ -150,6 +150,12 @@ mkdir -p .claude/skills && cp -r /path/to/r2mcp/skills/remember .claude/skills/
 
 Claude Code auto-discovers project skills from `.claude/skills/<name>/SKILL.md`. (For all your projects at once, use `~/.claude/skills/` instead.) Then `/remember <note>` persists memories through the full pipeline.
 
+The same skill works in Codex, which reads `.agents/skills/` (or `~/.agents/skills/`) instead; invoke it there with `$remember`:
+
+```bash
+mkdir -p .agents/skills && cp -r /path/to/r2mcp/skills/remember .agents/skills/
+```
+
 ### Teach your agent the session loop (recommended)
 
 r2mcp ships MCP server instructions that Claude Code loads automatically, so the agent knows the basics. For stronger habits, add a short protocol to your project's `CLAUDE.md`:
@@ -197,6 +203,8 @@ consumers, **the `.mcp.json` `env` block is the primary config surface**
 | `R2MCP_OPENROUTER_API_KEY` | Recommended | Enables semantic-search embeddings. When unset, the server logs a startup warning and `remember`/`recall` responses carry a `warnings[]` field — everything still works full-text. |
 | `R2MCP_SCOPE` | Optional | Project namespace (default `global`). Set this per-project so multiple projects can share one database without their memories colliding — see [Cross-Project Memory](#cross-project-memory). |
 | `R2MCP_CLAUDE_BIN` | Sometimes | Absolute path to the `claude` binary for the $0 Max-plan provider. Needed when the spawning process's PATH doesn't include it — common under launchd jobs and some MCP hosts (e.g. `~/.local/bin/claude`). The spawn error names this variable when it's the fix. |
+| `R2MCP_CLAUDE_SLIM` | No | Set to `0` to run claude-code provider calls with the full Claude Code harness. By default each call runs from an empty temp directory with no settings, MCP servers, tools or skills — the prompt is self-contained, and the harness otherwise adds ~60K tokens per call. |
+| `R2MCP_CLAUDE_CONCURRENCY` | No | Parallel claude-code subprocesses (integer 1–16, default 2). Slim calls are light enough to raise it; each one still draws on the same Max-plan limit. |
 | `ANTHROPIC_API_KEY` | Optional | Only for `--provider=anthropic` on classifier/compile runs. |
 | `R2MCP_CLASSIFIER_PROVIDER` | Optional | Pin a provider (`claude-code` \| `anthropic` \| `openrouter`) instead of auto-fallback. |
 | `R2MCP_EDGE_MAX_USD` / `R2MCP_COMPILE_MAX_USD` / `R2MCP_ENTITY_MAX_USD` | Optional | Cost caps for the batch jobs (defaults `$1.00`). |
@@ -545,6 +553,31 @@ Two deliberate choices worth knowing:
   variable and value — deduped per variable, since stage 1 resolves once per
   candidate pair. These call sites run inside scheduled jobs, where taking down
   the nightly pipeline over a typo is worse than using a working default.
+
+### Model ids, effort and output caps
+
+The tiers map to Claude Haiku 5.5, Sonnet 5.6 and Opus 5.6. On these models
+thinking is always on or on by default, and it counts toward the output cap, so
+every call site caps output well above what it needs (4096 or 8192 tokens;
+unused headroom costs nothing) and sets its effort explicitly (`medium`).
+`claude-code` has no output cap to set.
+
+### When the model does not finish a reply
+
+Providers raise a named error instead of handing back text that will not parse:
+
+| Error | Cause | Sent again? |
+|-------|-------|-------------|
+| `TruncatedResponseError` | The reply hit the output cap or the context window | No |
+| `RefusedResponseError` | The model declined the request | No |
+| `SchemaEnforcementError` | The reply did not match a requested schema | Once |
+
+A batch run skips the affected item and carries on. Run summaries count the
+skipped items in `completion_failures`. `--resume` tries truncated and
+schema-failed items again, but not refused ones. It also finishes what a cost cap
+left undone, given a larger `--max-cost`, without repeating paid-for work. A compiled wiki page shows
+`_(synthesis failed: refused)_` in place of the section. Transport errors
+still end the run.
 
 ## Wiki compile (SPEC-044)
 

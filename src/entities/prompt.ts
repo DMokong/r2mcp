@@ -1,3 +1,4 @@
+import { stripCodeFence } from '../llm-json.js';
 import {
   ENTITY_TYPES,
   EntityType,
@@ -27,7 +28,7 @@ function clamp01(n: number): number {
 export function parseExtractionResponse(raw: string): ParseResult {
   let json: unknown;
   try {
-    json = JSON.parse(raw);
+    json = JSON.parse(stripCodeFence(raw));
   } catch (e) {
     return { ok: false, error: `invalid JSON: ${(e as Error).message}` };
   }

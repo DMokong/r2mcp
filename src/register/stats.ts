@@ -16,13 +16,8 @@ export function registerStats(server: McpServer, ctx: ToolContext): void {
       scope: z
         .string()
         .optional()
-        .describe(
-          'claw-tsgd: report a specific project scope (+ global) instead of the server scope.',
-        ),
-      all_scopes: z
-        .boolean()
-        .optional()
-        .describe('claw-tsgd: aggregate across ALL project scopes.'),
+        .describe('Report a specific project scope (+ global) instead of the server scope.'),
+      all_scopes: z.boolean().optional().describe('Aggregate across ALL project scopes.'),
     },
     async (args) => {
       const result = await withToolSpan(

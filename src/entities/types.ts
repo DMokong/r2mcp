@@ -1,3 +1,5 @@
+import type { CompletionFailure, CompletionFailureCounts } from '../completion-failures.js';
+
 export type EntityType = 'project' | 'person' | 'tool' | 'decision';
 export const ENTITY_TYPES: readonly EntityType[] = [
   'project',
@@ -52,6 +54,8 @@ export interface RunSummary {
   hit_cost_cap: boolean;
   error?: string;
   parse_failures?: number;
+  /** Memories skipped because the model did not finish its reply, by reason. */
+  completion_failures?: CompletionFailureCounts;
   /**
    * Count of `matched` entries returned by the LLM whose canonical_name did
    * not appear in the known-entities context. The spec requires the LLM to
@@ -66,7 +70,16 @@ export interface RunSummary {
 export interface StateRecord {
   run_id: string;
   memory_id: string;
-  status: 'extracted' | 'parse_failed' | 'cap_reached' | 'skipped';
+  status:
+    | 'extracted'
+    | 'parse_failed'
+    | 'cap_reached'
+    | 'skipped'
+    /** The model declined the memory; a resume does not ask again. */
+    | 'refused'
+    /** The reply was cut off or malformed; a resume tries again. */
+    | 'completion_failed';
   timestamp: string;
   raw?: string; // for parse_failed, truncated to 2KB
+  failure?: CompletionFailure; // for completion_failed
 }

@@ -354,7 +354,7 @@ async function summarizeMemory($: $, id: string, text: string): Promise<void> {
       model: summaryModel,
       system: SUMMARY_SYSTEM,
       prompt: `<memory>\n${text}\n</memory>`,
-      maxTokens: 400,
+      maxTokens: 1024, // thinking counts toward it
       effort: 'low',
       timeoutMs: 20_000,
     })

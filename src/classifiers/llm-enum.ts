@@ -1,5 +1,13 @@
-import { resolveModelTier } from '../model-tier.js';
-import type { CompleteResponse, LLMProvider, LogicalModel } from '../providers/types.js';
+import { stripCodeFence } from '../llm-json.js';
+import { effortFor, resolveModelTier } from '../model-tier.js';
+import { billedCost, withBilledCost } from '../providers/errors.js';
+import { completeWithRetry } from '../providers/retry.js';
+import {
+  DEFAULT_MAX_TOKENS,
+  type CompleteResponse,
+  type LLMProvider,
+  type LogicalModel,
+} from '../providers/types.js';
 import type {
   ClassifierAnswer,
   ClassifierProvider,
@@ -39,7 +47,7 @@ export class LLMEnumClassifier implements ClassifierProvider {
   constructor(provider: LLMProvider, options: LLMEnumClassifierOptions = {}) {
     this.provider = provider;
     this.model = options.model;
-    this.maxTokens = options.maxTokens ?? 1_024;
+    this.maxTokens = options.maxTokens ?? DEFAULT_MAX_TOKENS;
     this.concurrencyLimit = provider.concurrencyLimit;
   }
 
@@ -47,18 +55,29 @@ export class LLMEnumClassifier implements ClassifierProvider {
     const model = this.model ?? resolveModelTier('classify-enum');
     const prompt = buildPrompt(request);
     const responses: CompleteResponse[] = [];
+    const spent = () => sum(responses, (item) => item.cost_usd);
     let lastError: unknown;
 
     for (let attempt = 0; attempt < 2; attempt++) {
-      const response = await this.provider.complete({
-        model,
-        system: SYSTEM_PROMPT,
-        prompt:
-          attempt === 0
-            ? prompt
-            : `${prompt}\n\nYour previous response was invalid. Return the exact JSON shape only.`,
-        max_tokens: this.maxTokens,
-      });
+      let response: CompleteResponse;
+      try {
+        // An unfinished reply (CompletionError) is not malformed JSON: it
+        // propagates as itself instead of using up the repair attempt.
+        response = await completeWithRetry(() =>
+          this.provider.complete({
+            model,
+            system: SYSTEM_PROMPT,
+            prompt:
+              attempt === 0
+                ? prompt
+                : `${prompt}\n\nYour previous response was invalid. Return the exact JSON shape only.`,
+            max_tokens: this.maxTokens,
+            effort: effortFor('classify-enum'),
+          }),
+        );
+      } catch (error) {
+        throw withBilledCost(error, spent() + billedCost(error));
+      }
       responses.push(response);
 
       try {
@@ -66,7 +85,7 @@ export class LLMEnumClassifier implements ClassifierProvider {
         return {
           answers,
           model,
-          cost_usd: sum(responses, (item) => item.cost_usd),
+          cost_usd: spent(),
           latency_ms: sum(responses, (item) => item.latency_ms),
           input_tokens: sumOptional(responses, (item) => item.input_tokens),
           raw: responses.length === 1 ? response.raw : responses.map((item) => item.raw),
@@ -76,7 +95,7 @@ export class LLMEnumClassifier implements ClassifierProvider {
       }
     }
 
-    throw new LLMEnumResponseError(lastError);
+    throw withBilledCost(new LLMEnumResponseError(lastError), spent());
   }
 }
 
@@ -216,9 +235,7 @@ function numeric(value: unknown, description: string): number {
 }
 
 function parseJson(response: string): unknown {
-  const trimmed = response.trim();
-  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
-  return JSON.parse(fenced?.[1] ?? trimmed);
+  return JSON.parse(stripCodeFence(response));
 }
 
 function asObject(value: unknown, description: string): Record<string, unknown> {

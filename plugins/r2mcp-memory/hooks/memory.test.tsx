@@ -51,6 +51,7 @@ type World = {
   gates: number
   recalls: number
   summaries: number
+  summaryMaxTokens?: number
   store: Record<string, unknown>
 }
 
@@ -113,8 +114,9 @@ function world(on: On, given: Partial<World> = {}): World {
     return { value: { content: [{ type: 'text', text: JSON.stringify({ results }) }], isError: false } }
   })
   on('turn.complete', (_, e) => ({ text: e.answer }))
-  on('model.complete', () => {
+  on('model.complete', (_, e) => {
     w.summaries += 1
+    w.summaryMaxTokens = e.maxTokens
     return {
       value: {
         isAnswered: true,
@@ -518,6 +520,8 @@ describe('reader views', () => {
 
     await ui.press({ key: 'view-summary' })
     expect(w.summaries).toBe(1)
+    // Thinking counts toward the cap, so it needs room beyond the summary itself.
+    expect(w.summaryMaxTokens).toBe(1024)
     expect(await ui.find({ type: 'Text', text: /Reports go out as visual dashboards/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /AI summary by haiku/ })).toBeDefined()
 

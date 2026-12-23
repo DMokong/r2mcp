@@ -8,10 +8,13 @@
 
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
-import type { LLMProvider } from '../providers/types.js';
+import { noCompletionFailures, type CompletionFailureCounts } from '../completion-failures.js';
+import { billedCost, CompletionError } from '../providers/errors.js';
+import { completeWithRetry } from '../providers/retry.js';
+import type { CompleteResponse, LLMProvider } from '../providers/types.js';
 import { withLLMCallSpan } from '../telemetry.js';
-import { resolveModelTier } from '../model-tier.js';
-import { buildExtractionPrompt, parseExtractionResponse } from './prompt.js';
+import { effortFor, resolveModelTier } from '../model-tier.js';
+import { buildExtractionPrompt, parseExtractionResponse, type PromptInput } from './prompt.js';
 import {
   findCandidateMemories,
   getTopEntitiesByFrequency,
@@ -36,6 +39,34 @@ export interface RunExtractorOptions {
   resumeFrom?: string;
 }
 
+// Thinking counts toward the cap: 366-561 tokens measured on Sonnet 5.6 at
+// medium effort, more for a memory that names many entities (trk-q3t0.7).
+const MAX_OUTPUT_TOKENS = 8192;
+
+/** One extraction call for one memory, inside its telemetry span. */
+export function extractFromMemory(
+  provider: LLMProvider,
+  memory_content: string,
+  known_entities: PromptInput['known_entities'],
+): Promise<CompleteResponse> {
+  const prompt = buildExtractionPrompt({ memory_content, known_entities });
+  // claw-1ejd: wrap the LLM call in a child span so the parent context
+  // restored from OTEL_TRACEPARENT (set by the MCP wrapper) has a
+  // concrete operation to inherit. No-op when SDK is not initialized.
+  // claw-x1mg: env-resolvable tier, resolved once for span + request.
+  const model = resolveModelTier('extract-entities');
+  return completeWithRetry(() =>
+    withLLMCallSpan('memory.extract_entities.call', { provider: provider.name, model }, () =>
+      provider.complete({
+        prompt,
+        model,
+        max_tokens: MAX_OUTPUT_TOKENS,
+        effort: effortFor('extract-entities'),
+      }),
+    ),
+  );
+}
+
 export async function runExtractor(opts: RunExtractorOptions): Promise<RunSummary> {
   const startedAt = new Date();
   const runId = randomUUID();
@@ -49,6 +80,7 @@ export async function runExtractor(opts: RunExtractorOptions): Promise<RunSummar
   let links_created = 0;
   let total_cost_usd = 0;
   let parse_failures = 0;
+  const completion_failures = noCompletionFailures();
   let hit_cost_cap = false;
   let hallucinated_matched = 0;
 
@@ -81,35 +113,27 @@ export async function runExtractor(opts: RunExtractorOptions): Promise<RunSummar
     memories_seen++;
     if (state.isMemoryTerminal(mem.id)) continue;
     if (total_cost_usd >= opts.maxCostUsd) {
-      state.recordTerminal(mem.id, 'cap_reached');
+      state.recordCapReached(mem.id);
       hit_cost_cap = true;
       continue;
     }
 
-    const prompt = buildExtractionPrompt({
-      memory_content: mem.content,
-      known_entities: known.map((e) => ({
-        type: e.type,
-        canonical_name: e.canonical_name,
-        aliases: e.aliases,
-      })),
-    });
-
     let rawResponse: string;
     try {
-      // claw-1ejd: wrap the LLM call in a child span so the parent context
-      // restored from OTEL_TRACEPARENT (set by the MCP wrapper) has a
-      // concrete operation to inherit. No-op when SDK is not initialized.
-      // claw-x1mg: env-resolvable tier, resolved once for span + request.
-      const model = resolveModelTier('extract-entities');
-      const result = await withLLMCallSpan(
-        'memory.extract_entities.call',
-        { provider: opts.provider.name, model },
-        () => opts.provider.complete({ prompt, model }),
-      );
+      const result = await extractFromMemory(opts.provider, mem.content, known);
       total_cost_usd += result.cost_usd;
       rawResponse = result.response;
     } catch (e) {
+      total_cost_usd += billedCost(e);
+      // The model did not finish this one memory (refused, cut off, malformed):
+      // record it and go on, so a single memory cannot abort the run.
+      if (e instanceof CompletionError) {
+        completion_failures[e.failure]++;
+        if (e.failure === 'refused') state.recordTerminal(mem.id, 'refused');
+        else state.recordCompletionFailed(mem.id, e.failure);
+        if (total_cost_usd >= opts.maxCostUsd) hit_cost_cap = true;
+        continue;
+      }
       // Surface provider failures via run summary error; do not mark terminal.
       return finalize(state, startedAt, runId, {
         memories_seen,
@@ -120,6 +144,7 @@ export async function runExtractor(opts: RunExtractorOptions): Promise<RunSummar
         total_cost_usd,
         hit_cost_cap,
         parse_failures,
+        completion_failures,
         hallucinated_matched,
         error: `provider error: ${(e as Error).message}`,
       });
@@ -184,6 +209,7 @@ export async function runExtractor(opts: RunExtractorOptions): Promise<RunSummar
     total_cost_usd,
     hit_cost_cap,
     parse_failures,
+    completion_failures,
     hallucinated_matched,
   });
 }
@@ -201,6 +227,7 @@ function finalize(
     total_cost_usd: number;
     hit_cost_cap: boolean;
     parse_failures: number;
+    completion_failures: CompletionFailureCounts;
     hallucinated_matched: number;
     error?: string;
   },
@@ -211,8 +238,12 @@ function finalize(
     ended_at: new Date().toISOString(),
     ...counts,
   };
-  if (counts.parse_failures > 0 && !summary.error) {
-    summary.error = `parse failures: ${counts.parse_failures}`;
+  if (!summary.error) {
+    const failed = Object.entries({
+      'parse failures': counts.parse_failures,
+      ...counts.completion_failures,
+    }).filter(([, n]) => n > 0);
+    if (failed.length > 0) summary.error = failed.map(([what, n]) => `${what}: ${n}`).join('; ');
   }
   state.writeRunSummary(summary);
   state.close();

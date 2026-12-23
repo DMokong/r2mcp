@@ -9,8 +9,7 @@
 
 import { clusterByTopic, topicTitle } from './clustering.js';
 import { tierSystemPrompt, tierClusterUserPrompt } from './prompts.js';
-import { withLLMCallSpan } from '../telemetry.js';
-import { resolveModelTier } from '../model-tier.js';
+import { EST_CALL_COST_USD, synthesize } from './synthesize.js';
 import type { CompileSectionResult, CompileTierInput, Tier } from './types.js';
 
 const TIER_HEADERS: Record<Tier, string> = {
@@ -18,8 +17,6 @@ const TIER_HEADERS: Record<Tier, string> = {
   'project-context': 'Project Context',
   conversations: 'Relationship and Continuity',
 };
-
-const MAX_TOKENS_PER_CLUSTER = 400;
 
 export async function compileTier(input: CompileTierInput): Promise<CompileSectionResult> {
   const { tier, memories, provider, maxCostUsd, costMeter } = input;
@@ -49,7 +46,7 @@ export async function compileTier(input: CompileTierInput): Promise<CompileSecti
       break;
     }
     // Reserve estimate (worst-case) before issuing the call.
-    if (costMeter.totalCostUsd + estimatedCallCost() > maxCostUsd) {
+    if (costMeter.totalCostUsd + EST_CALL_COST_USD > maxCostUsd) {
       partial = true;
       costMeter.hitCap = true;
       break;
@@ -58,25 +55,16 @@ export async function compileTier(input: CompileTierInput): Promise<CompileSecti
     const heading = `### ${topicTitle(cluster.topic)}`;
     headers.push(heading);
 
-    // claw-1ejd: wrap LLM call for cross-process trace inheritance.
-    // claw-x1mg: resolve the tier once and reuse it for both the span attribute
-    // and the request, so telemetry can never disagree with what actually ran.
-    const model = resolveModelTier('compile-wiki');
-    const result = await withLLMCallSpan(
-      'memory.compile_wiki.call',
-      { provider: provider.name, model },
-      () =>
-        provider.complete({
-          model,
-          system: tierSystemPrompt(tier),
-          prompt: tierClusterUserPrompt(cluster.topic, cluster.memories),
-          max_tokens: MAX_TOKENS_PER_CLUSTER,
-        }),
+    const { prose, cost_usd } = await synthesize(
+      provider,
+      {
+        system: tierSystemPrompt(tier),
+        prompt: tierClusterUserPrompt(cluster.topic, cluster.memories),
+      },
+      costMeter,
     );
-    costMeter.totalCostUsd += result.cost_usd;
-    sectionCost += result.cost_usd;
+    sectionCost += cost_usd;
 
-    const prose = result.response.trim();
     lines.push('');
     lines.push(heading);
     lines.push('');
@@ -94,13 +82,4 @@ export async function compileTier(input: CompileTierInput): Promise<CompileSecti
     cost_usd: sectionCost,
     partial,
   };
-}
-
-/**
- * Conservative pre-call estimate. Tracks Anthropic's haiku list price for
- * an 800-token input + 400-token output: 0.0008*0.80 + 0.0004*4.00 ≈ $0.0022.
- * Used for cap-respect math; not for final cost reporting (which uses actuals).
- */
-function estimatedCallCost(): number {
-  return 0.003;
 }

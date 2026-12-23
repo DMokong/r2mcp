@@ -15,12 +15,10 @@
 
 import { effectiveDate, memoriesForTopic } from './clustering.js';
 import { topicSectionUserPrompt, topicSystemPrompt } from './prompts.js';
-import { withLLMCallSpan } from '../telemetry.js';
-import { resolveModelTier } from '../model-tier.js';
+import { EST_CALL_COST_USD, synthesize } from './synthesize.js';
 import type { CompileSectionResult, CompileTopicInput, MemoryForCompile } from './types.js';
 
 const SECTION_NAMES = ['Summary', 'Key Decisions', 'Open Questions'] as const;
-const MAX_TOKENS_PER_SECTION = 500;
 
 export async function compileTopic(input: CompileTopicInput): Promise<CompileSectionResult> {
   const { topic, memories, provider, maxCostUsd, costMeter } = input;
@@ -50,32 +48,20 @@ export async function compileTopic(input: CompileTopicInput): Promise<CompileSec
       costMeter.hitCap = true;
       break;
     }
-    if (costMeter.totalCostUsd + 0.003 > maxCostUsd) {
+    if (costMeter.totalCostUsd + EST_CALL_COST_USD > maxCostUsd) {
       partial = true;
       costMeter.hitCap = true;
       break;
     }
     const heading = `## ${section}`;
     headers.push(heading);
-    // claw-1ejd: wrap LLM call for cross-process trace inheritance.
-    // claw-x1mg: resolve the tier once and reuse it for both the span attribute
-    // and the request, so telemetry can never disagree with what actually ran.
-    const model = resolveModelTier('compile-wiki');
-    const result = await withLLMCallSpan(
-      'memory.compile_wiki.call',
-      { provider: provider.name, model },
-      () =>
-        provider.complete({
-          model,
-          system: topicSystemPrompt(),
-          prompt: topicSectionUserPrompt(topic, section, relevant),
-          max_tokens: MAX_TOKENS_PER_SECTION,
-        }),
+    const { prose, cost_usd } = await synthesize(
+      provider,
+      { system: topicSystemPrompt(), prompt: topicSectionUserPrompt(topic, section, relevant) },
+      costMeter,
     );
-    costMeter.totalCostUsd += result.cost_usd;
-    sectionCost += result.cost_usd;
+    sectionCost += cost_usd;
     lines.push(heading, '');
-    const prose = result.response.trim();
     if (prose === 'NONE' || prose === '') {
       lines.push('_(no relevant content)_');
     } else {

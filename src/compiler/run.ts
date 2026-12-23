@@ -22,6 +22,7 @@ import type {
   MemoryForCompile,
   Tier,
 } from './types.js';
+import { noCompletionFailures } from '../completion-failures.js';
 import type { LLMProvider } from '../providers/types.js';
 
 const TIERS: ReadonlyArray<Tier> = ['preferences', 'project-context', 'conversations'];
@@ -88,7 +89,8 @@ export async function runCompile(
   validateOptions(opts);
 
   const memories = await deps.loadMemories();
-  const costMeter = { totalCostUsd: 0, hitCap: false };
+  const completionFailures = noCompletionFailures();
+  const costMeter = { totalCostUsd: 0, hitCap: false, failures: completionFailures };
 
   const filesWritten: string[] = [];
   const filesDeleted: string[] = [];
@@ -209,6 +211,7 @@ export async function runCompile(
     files_deleted: filesDeleted.map((p) => relative(opts.compiledDir, p)),
     total_cost_usd: costMeter.totalCostUsd,
     hit_cost_cap: costMeter.hitCap,
+    completion_failures: completionFailures,
     provider: deps.provider.name,
     source_git_sha: opts.sourceGitSha,
     manifest_path: manifestAbs,

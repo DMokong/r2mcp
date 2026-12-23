@@ -21,7 +21,7 @@ export function registerDumpEdgesSidecar(server: McpServer, ctx: ToolContext): v
       all_scopes: z
         .boolean()
         .optional()
-        .describe('claw-z8k8: dump ALL project scopes (default: current scope + global).'),
+        .describe('Dump ALL project scopes (default: current scope + global).'),
     },
     async (args) => {
       const result = await withToolSpan(

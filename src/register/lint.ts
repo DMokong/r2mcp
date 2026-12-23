@@ -24,7 +24,7 @@ export function registerLint(server: McpServer, ctx: ToolContext): void {
         .uuid()
         .optional()
         .describe(
-          'SPEC-047: scope `contradictions` to edges where either endpoint matches this memory id. Ignored by other checks.',
+          'Scope `contradictions` to edges where either endpoint matches this memory id. Ignored by other checks.',
         ),
     },
     async (args) => {

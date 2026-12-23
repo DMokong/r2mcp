@@ -13,6 +13,7 @@ import {
   levenshteinRatio,
   stripForBodyComparison,
 } from '../../src/compiler/frontmatter.js';
+import { billedCost, RefusedResponseError, TruncatedResponseError } from '../../src/providers/errors.js';
 import type { LLMProvider, ProviderName } from '../../src/providers/types.js';
 import type { CompileManifest, MemoryForCompile, Tier } from '../../src/compiler/types.js';
 
@@ -378,5 +379,65 @@ describe('runCompile — input validation', () => {
         provider, loadMemories: async () => [], fs,
       }),
     ).rejects.toThrow(/exactly one of/);
+  });
+});
+
+describe('runCompile — a section the model does not finish (trk-q3t0.7)', () => {
+  const details = { provider: 'anthropic' as const, cost_usd: 0.002 };
+
+  it('marks a refused cluster and still compiles the others', async () => {
+    const fs = mockFs();
+    const provider = mockProvider('anthropic');
+    (provider.complete as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new RefusedResponseError(details),
+    );
+    const summary = await runCompile(baseOpts({ tier: 'preferences' }), {
+      provider,
+      loadMemories: async () => [
+        memory('m1', 'preferences', ['alpha']),
+        memory('m2', 'preferences', ['beta']),
+      ],
+      fs,
+    });
+    const file = fs.files.get(`${COMPILED_DIR}/preferences.md`)!;
+    expect(file).toContain('_(synthesis failed: refused)_');
+    expect(file).toContain('Synthesized cluster prose');
+    expect(file).toContain('<m:m1>');
+    expect(summary.completion_failures?.refused).toBe(1);
+    expect(summary.total_cost_usd).toBeCloseTo(0.007, 8);
+  });
+
+  it('keeps truncated topic prose and says that it is cut', async () => {
+    const fs = mockFs();
+    const provider = mockProvider('anthropic');
+    (provider.complete as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new TruncatedResponseError({ ...details, partial: 'The project began' }),
+    );
+    const summary = await runCompile(baseOpts({ topic: 'alpha' }), {
+      provider,
+      loadMemories: async () => [memory('m1', 'preferences', ['alpha'])],
+      fs,
+    });
+    const file = fs.files.get(`${COMPILED_DIR}/topics/alpha.md`)!;
+    expect(file).toContain('The project began\n\n_(synthesis failed: truncated)_');
+    expect(file).toContain('## Timeline');
+    expect(summary.completion_failures?.truncated).toBe(1);
+  });
+
+  it('reports everything billed when a transport error ends the compile', async () => {
+    const provider = mockProvider('anthropic', { costPerCall: 0.005 });
+    (provider.complete as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({ response: 'prose', cost_usd: 0.005, latency_ms: 1 })
+      .mockRejectedValueOnce(new Error('upstream 503'));
+    const err = await runCompile(baseOpts({ tier: 'preferences' }), {
+      provider,
+      loadMemories: async () => [
+        memory('m1', 'preferences', ['alpha']),
+        memory('m2', 'preferences', ['beta']),
+      ],
+      fs: mockFs(),
+    }).catch((e: unknown) => e);
+    expect((err as Error).message).toBe('upstream 503');
+    expect(billedCost(err)).toBeCloseTo(0.005, 8);
   });
 });

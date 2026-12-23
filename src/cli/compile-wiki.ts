@@ -21,6 +21,7 @@ import '../instrumentation.js';
  *   1 — fatal error (DB, no provider, validation failure, etc.)
  */
 
+import { billedCost } from '../providers/errors.js';
 import { randomUUID } from 'node:crypto';
 import { execSync } from 'node:child_process';
 import { resolve } from 'node:path';
@@ -228,7 +229,11 @@ main().catch((err) => {
   if (err instanceof ProviderUnavailableError) {
     process.stderr.write(`${err.message}\n`);
   } else {
-    process.stderr.write(`ERROR: ${err instanceof Error ? err.message : String(err)}\n`);
+    const billed = billedCost(err);
+    process.stderr.write(
+      `ERROR: ${err instanceof Error ? err.message : String(err)}` +
+        `${billed > 0 ? ` ($${billed.toFixed(4)} spent)` : ''}\n`,
+    );
   }
   process.exit(1);
 });

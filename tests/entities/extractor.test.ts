@@ -11,6 +11,13 @@ import { tmpdir } from 'node:os';
 import type pg from 'pg';
 import { setupTestDb, teardownTestDb } from '../setup.js';
 import { runExtractor } from '../../src/entities/extractor.js';
+import {
+  CompletionError,
+  RefusedResponseError,
+  SchemaEnforcementError,
+  TruncatedResponseError,
+  withBilledCost,
+} from '../../src/providers/errors.js';
 import type { LLMProvider, CompleteResponse } from '../../src/providers/types.js';
 import corpus from './fixtures/synthetic-corpus.json' with { type: 'json' };
 
@@ -244,6 +251,104 @@ describe('SPEC-046 runExtractor', () => {
       ['First'],
     );
     expect(rows[0].n).toBe(1);
+  });
+
+  /** Fails with `errors` first (one per call), then answers normally. */
+  function failingFirst(errors: CompletionError[]): LLMProvider & { calls: () => number } {
+    let calls = 0;
+    return {
+      name: 'anthropic',
+      concurrencyLimit: 10,
+      calls: () => calls,
+      complete: async (): Promise<CompleteResponse> => {
+        const err = errors[calls++];
+        if (err) throw err;
+        return {
+          response: JSON.stringify({ matched: [], new_entities: [] }),
+          cost_usd: 0.005,
+          latency_ms: 10,
+        };
+      },
+    };
+  }
+  const details = { provider: 'anthropic' as const, cost_usd: 0.01 };
+  const runWith = (provider: LLMProvider, resumeFrom?: string) =>
+    runExtractor({
+      client: pool,
+      provider,
+      dataDir,
+      maxCostUsd: 1.0,
+      contextTopN: 100,
+      resumeFrom,
+    });
+
+  it('trk-q3t0.7: a refused memory is counted and skipped; the rest of the run completes', async () => {
+    await seedCorpus();
+    const provider = failingFirst([new RefusedResponseError(details)]);
+    const summary = await runWith(provider);
+    expect(summary.memories_extracted).toBe(9);
+    expect(summary.completion_failures).toEqual({
+      truncated: 0,
+      refused: 1,
+      schema_enforcement_failed: 0,
+    });
+    expect(summary.parse_failures).toBe(0);
+    expect(summary.error).toMatch(/refused: 1/);
+    expect(provider.calls()).toBe(10); // the refusal was not resent
+    expect(summary.total_cost_usd).toBeCloseTo(0.01 + 9 * 0.005, 8);
+
+    // Resuming the run does not ask for the refused memory again.
+    const again = failingFirst([]);
+    await runWith(again, summary.run_id);
+    expect(again.calls()).toBe(0);
+  });
+
+  it('trk-q3t0.7: a truncated memory is skipped but left for a resume to retry', async () => {
+    await seedCorpus();
+    const summary = await runWith(failingFirst([new TruncatedResponseError(details)]));
+    expect(summary.memories_extracted).toBe(9);
+    expect(summary.completion_failures?.truncated).toBe(1);
+    const again = failingFirst([]);
+    expect((await runWith(again, summary.run_id)).memories_extracted).toBe(1);
+  });
+
+  it('trk-q3t0.7: a schema failure is retried once within the run', async () => {
+    await seedCorpus();
+    const summary = await runWith(failingFirst([new SchemaEnforcementError(details)]));
+    expect(summary.memories_extracted).toBe(10);
+    expect(summary.completion_failures?.schema_enforcement_failed).toBe(0);
+    expect(summary.error).toBeUndefined();
+    expect(summary.total_cost_usd).toBeCloseTo(0.01 + 10 * 0.005, 8);
+  });
+
+  it('trk-q3t0.7: resuming a capped run with a larger budget extracts only what was left', async () => {
+    await seedCorpus();
+    const first = failingFirst([]);
+    const capped = await runExtractor({
+      client: pool, provider: first, dataDir, maxCostUsd: 0.012, contextTopN: 100,
+    });
+    expect(capped).toMatchObject({ hit_cost_cap: true, memories_extracted: 3 });
+
+    const second = failingFirst([]);
+    const resumed = await runWith(second, capped.run_id);
+    expect(resumed.memories_extracted).toBe(7);
+    expect(second.calls()).toBe(7);
+
+    // Resuming the resumed run does not start over.
+    const third = failingFirst([]);
+    await runWith(third, resumed.run_id);
+    expect(third.calls()).toBe(0);
+  });
+
+  it('trk-q3t0.7: a run ended by a provider error reports what was billed', async () => {
+    await seedCorpus();
+    const provider = failingFirst([
+      new SchemaEnforcementError(details),
+      withBilledCost(new Error('upstream 503'), 0) as CompletionError,
+    ]);
+    const summary = await runWith(provider);
+    expect(summary.error).toBe('provider error: upstream 503');
+    expect(summary.total_cost_usd).toBeCloseTo(0.01, 8);
   });
 
   it('AC9: invalid type from LLM produces zero DB rows for that type (parser drops it, valid sibling still inserts)', async () => {

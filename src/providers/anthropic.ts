@@ -1,29 +1,23 @@
 import Anthropic from '@anthropic-ai/sdk';
 import type { TextBlock } from '@anthropic-ai/sdk/resources/messages';
-import type {
-  CompleteRequest,
-  CompleteResponse,
-  LLMProvider,
-  LogicalModel,
-  ProviderName,
+import { completionErrorFor } from './errors.js';
+import { priceForTokens } from './pricing.js';
+import {
+  DEFAULT_MAX_TOKENS,
+  type CompleteRequest,
+  type CompleteResponse,
+  type LLMProvider,
+  type LogicalModel,
+  type ProviderName,
 } from './types.js';
 
-// claw-x1mg: latest generation per tier (2026-08-09). Keep in lockstep with
+// claw-x1mg: latest generation per tier (2026-12-24). Keep in lockstep with
 // openrouter.ts so cross-provider agreement compares like with like.
 const MODEL_IDS: Record<LogicalModel, string> = {
-  haiku: 'claude-haiku-4-5-20251001',
-  opus: 'claude-opus-5',
-  sonnet: 'claude-sonnet-5',
+  haiku: 'claude-haiku-5-5',
+  opus: 'claude-opus-5-6',
+  sonnet: 'claude-sonnet-5-6',
 };
-
-// Per-million-token list prices (USD), public list price as of 2026-05.
-const PRICES: Record<LogicalModel, { input: number; output: number }> = {
-  haiku: { input: 0.8, output: 4.0 },
-  opus: { input: 15.0, output: 75.0 },
-  sonnet: { input: 3.0, output: 15.0 },
-};
-
-const DEFAULT_MAX_TOKENS = 256;
 
 export class AnthropicProvider implements LLMProvider {
   readonly name: ProviderName = 'anthropic';
@@ -42,10 +36,7 @@ export class AnthropicProvider implements LLMProvider {
     this.sdk = new Anthropic({ apiKey });
   }
 
-  static priceForTokens(model: LogicalModel, inputTokens: number, outputTokens: number): number {
-    const p = PRICES[model];
-    return (inputTokens / 1_000_000) * p.input + (outputTokens / 1_000_000) * p.output;
-  }
+  static readonly priceForTokens = priceForTokens;
 
   async complete(req: CompleteRequest): Promise<CompleteResponse> {
     const startedAt = Date.now();
@@ -54,6 +45,7 @@ export class AnthropicProvider implements LLMProvider {
       max_tokens: req.max_tokens ?? DEFAULT_MAX_TOKENS,
       system: req.system,
       messages: [{ role: 'user', content: req.prompt }],
+      ...(req.effort ? { output_config: { effort: req.effort } } : {}),
     });
     const text = response.content
       .filter((b): b is TextBlock => b.type === 'text')
@@ -61,9 +53,17 @@ export class AnthropicProvider implements LLMProvider {
       .join('');
     const inputTokens = response.usage.input_tokens;
     const outputTokens = response.usage.output_tokens;
+    const cost_usd = priceForTokens(req.model, inputTokens, outputTokens);
+    const failure = completionErrorFor(response.stop_reason, {
+      provider: this.name,
+      cost_usd,
+      partial: text,
+      category: response.stop_details?.category,
+    });
+    if (failure) throw failure;
     return {
       response: text,
-      cost_usd: AnthropicProvider.priceForTokens(req.model, inputTokens, outputTokens),
+      cost_usd,
       latency_ms: Date.now() - startedAt,
       input_tokens: inputTokens,
       output_tokens: outputTokens,

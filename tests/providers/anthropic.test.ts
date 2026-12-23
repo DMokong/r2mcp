@@ -20,14 +20,14 @@ describe('AnthropicProvider', () => {
   });
 
   it('computes Haiku cost from token counts (matches list price)', () => {
-    // Haiku: input $0.80/MTok, output $4.00/MTok
-    // 1000 in + 500 out = 0.0008 + 0.002 = 0.0028
-    expect(AnthropicProvider.priceForTokens('haiku', 1000, 500)).toBeCloseTo(0.0028, 6);
+    // Haiku: input $0.10/MTok, output $0.50/MTok (prompts up to 100K tokens)
+    // 1000 in + 500 out = 0.0001 + 0.00025 = 0.00035
+    expect(AnthropicProvider.priceForTokens('haiku', 1000, 500)).toBeCloseTo(0.00035, 8);
   });
 
   it('computes Opus cost from token counts (matches list price)', () => {
-    // Opus: input $15/MTok, output $75/MTok
-    expect(AnthropicProvider.priceForTokens('opus', 1000, 500)).toBeCloseTo(0.0525, 6);
+    // Opus: input $4/MTok, output $20/MTok
+    expect(AnthropicProvider.priceForTokens('opus', 1000, 500)).toBeCloseTo(0.014, 6);
   });
 
   it('complete() calls the SDK and reports cost_usd > 0 (D.AC5 contrast)', async () => {
