@@ -223,7 +223,7 @@ a checkout; consumers configuring via `.mcp.json env` don't need one.
 
 - Every file in a skill's folder is readable by anyone who can connect.
 - Skills are read at startup. Restart the server after an edit.
-- An invalid skill, one that contains a symlink, or one named like a packaged skill is left out and logged. If the directory itself cannot be read, the server does not start.
+- A skill that is invalid, has an unreadable file, contains a symlink or another skill, or is named like a packaged skill is left out and logged. If the directory itself cannot be read, that is logged and only the packaged skills are served. Skill problems never stop the server.
 
 ## Troubleshooting
 

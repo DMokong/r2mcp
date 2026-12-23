@@ -1,8 +1,10 @@
 // Agent Skills over MCP (SEP-2640) from the remote profile, on the
 // wire, in both protocol eras.
 import { createHash } from 'node:crypto';
-import { request } from 'node:http';
+import { createServer, request } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -14,8 +16,11 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { SkillsExtension } from '@modelcontextprotocol/server/ext/skills';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { REMOTE_INSTRUCTIONS } from '../src/register/remote-descriptions.js';
+import { createModernHandler } from '../src/remote-modern.js';
+import { loadRemoteSkills } from '../src/remote-skills.js';
 import {
   initializeParams,
   legacy,
@@ -56,6 +61,16 @@ async function call(method: string, params: Record<string, unknown> = {}): Promi
   const body = await payload(response);
   expect(body.error, `${method} failed`).toBeUndefined();
   return body.result;
+}
+
+async function listedUris({ baseUrl }: { baseUrl: string }): Promise<string[]> {
+  const { result } = await payload(await modern(baseUrl, 'skills/list', {}, { token }));
+  return result.skills.map((s: any) => s.uri).sort();
+}
+
+async function toolNames({ baseUrl }: { baseUrl: string }): Promise<string[]> {
+  const { result } = await payload(await modern(baseUrl, 'tools/list', {}, { token }));
+  return result.tools.map((t: any) => t.name).sort();
 }
 
 beforeAll(async () => {
@@ -316,11 +331,114 @@ describe('R2MCP_SKILLS_DIR', () => {
     }
   });
 
-  it('naming something that is not a directory stops the server from starting', async () => {
+  it('missing or not a directory: logs it and serves the packaged skills', async () => {
     for (const bad of [join(extraDir, 'missing'), join(extraDir, 'README.md')]) {
-      await expect(startRemote(issuer, SCOPE, { R2MCP_SKILLS_DIR: bad })).rejects.toThrow(
-        /exited with 1: [^]*refusing to start: could not read the skills \(R2MCP_SKILLS_DIR="/,
-      );
+      const server = await startRemote(issuer, SCOPE, { R2MCP_SKILLS_DIR: bad });
+      try {
+        expect(await listedUris(server)).toEqual(['skill://remember/SKILL.md']);
+        expect(server.stderr()).toContain(`cannot read the skills directory ${bad}`);
+      } finally {
+        await server.stop();
+      }
+    }
+  });
+
+  // Root reads everything, so permissions cannot be tested as root.
+  it.skipIf(process.getuid?.() === 0)(
+    'unreadable parts cost only the skill or directory they are in',
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), 'r2mcp-unreadable-skills-'));
+      write(root, 'healthy/SKILL.md', skillFile('healthy'));
+      write(root, 'bad-file/SKILL.md', skillFile('bad-file'));
+      write(root, 'bad-file/notes.txt', 'x');
+      write(root, 'bad-subdir/SKILL.md', skillFile('bad-subdir'));
+      write(root, 'bad-subdir/references/a.md', 'x');
+      write(root, 'bad-dir/SKILL.md', skillFile('bad-dir'));
+      const closed = ['bad-file/notes.txt', 'bad-subdir/references', 'bad-dir'];
+      for (const path of closed) chmodSync(join(root, path), 0);
+      try {
+        const partly = await startRemote(issuer, SCOPE, { R2MCP_SKILLS_DIR: root });
+        try {
+          expect(await listedUris(partly)).toEqual([
+            'skill://healthy/SKILL.md',
+            'skill://remember/SKILL.md',
+          ]);
+          for (const skipped of ['bad-file', 'bad-subdir', 'bad-dir']) {
+            expect(partly.stderr()).toMatch(new RegExp(`skill ${skipped}: .*EACCES.*skipped`));
+          }
+          expect(await toolNames(partly)).toEqual(TOOLS);
+        } finally {
+          await partly.stop();
+        }
+
+        chmodSync(root, 0);
+        const none = await startRemote(issuer, SCOPE, { R2MCP_SKILLS_DIR: root });
+        try {
+          expect(await listedUris(none)).toEqual(['skill://remember/SKILL.md']);
+          expect(none.stderr()).toContain(`cannot read the skills directory ${root}`);
+        } finally {
+          await none.stop();
+        }
+      } finally {
+        chmodSync(root, 0o700);
+        for (const path of closed) chmodSync(join(root, path), 0o700);
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('takes skills one level deep only, so no name is published twice', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'r2mcp-nested-skills-'));
+    write(root, 'local/remember/SKILL.md', skillFile('remember', 'nested-marker'));
+    write(root, 'group/deep/other/SKILL.md', skillFile('other'));
+    write(root, 'outer/SKILL.md', skillFile('outer'));
+    write(root, 'outer/remember/SKILL.md', skillFile('remember', 'nested-marker'));
+    write(root, 'healthy/SKILL.md', skillFile('healthy'));
+    const server = await startRemote(issuer, SCOPE, { R2MCP_SKILLS_DIR: root });
+    try {
+      const { result } = await payload(await modern(server.baseUrl, 'skills/list', {}, { token }));
+      const names = result.skills.map((s: any) => s.frontmatter.name).sort();
+      expect(names).toEqual(['healthy', 'remember']);
+      for (const uri of ['skill://local/remember/SKILL.md', 'skill://outer/remember/SKILL.md']) {
+        const body = await payload(await modern(server.baseUrl, 'skills/get', { uri }, { token }));
+        expect(body.error?.code).toBe(INVALID_PARAMS);
+      }
+      for (const skipped of ['local', 'group', 'outer']) {
+        expect(server.stderr()).toMatch(new RegExp(`skill ${skipped}: .*skipped`));
+      }
+    } finally {
+      await server.stop();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('without a catalog', () => {
+  it('loading resolves to nothing instead of failing', async () => {
+    const load = vi.spyOn(SkillsExtension, 'load').mockRejectedValue(new Error('no catalog'));
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(await loadRemoteSkills()).toBeUndefined();
+      expect(log.mock.calls.flat().join('\n')).toMatch(/serving the tools without skills.*no catalog/);
+    } finally {
+      load.mockRestore();
+      log.mockRestore();
+    }
+  });
+
+  it('the tools are served, and the extension is not advertised', async () => {
+    const handle = createModernHandler(SCOPE, undefined);
+    const server = createServer((req, res) => void handle(req, res));
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const bare = { baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+    try {
+      const { result } = await payload(await modern(bare.baseUrl, 'server/discover'));
+      expect(result.capabilities).toHaveProperty('tools');
+      expect(result.capabilities.extensions ?? {}).not.toHaveProperty([EXTENSION]);
+      expect(await toolNames(bare)).toEqual(TOOLS);
+    } finally {
+      server.closeAllConnections();
+      await new Promise((done) => server.close(done));
     }
   });
 });

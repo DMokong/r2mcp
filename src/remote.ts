@@ -345,16 +345,8 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  let skills;
-  try {
-    skills = await loadRemoteSkills(SKILLS_DIR || undefined);
-  } catch (err) {
-    console.error(
-      `[r2mcp-remote] refusing to start: could not read the skills ` +
-        `(R2MCP_SKILLS_DIR=${JSON.stringify(SKILLS_DIR)}): ${err instanceof Error ? err.message : String(err)}`,
-    );
-    process.exit(1);
-  }
+  // Never fails: skill problems are logged, and the tools are served regardless.
+  const skills = await loadRemoteSkills(SKILLS_DIR || undefined);
 
   await initDb();
   console.error(`[r2mcp-remote] project scope: ${CURRENT_SCOPE}`);

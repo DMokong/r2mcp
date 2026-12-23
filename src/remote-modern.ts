@@ -37,14 +37,14 @@ export function isModernRequest(req: IncomingMessage): boolean {
 
 export function createModernHandler(
   scope: string,
-  skills: SkillCatalog,
+  skills: SkillCatalog | undefined,
 ): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   const onerror = (err: Error) => console.error('[r2mcp-remote] 2026-07-28 request:', err.message);
   const handler = createMcpHandler(
     () => {
       const server = new McpServer(
         { name: 'r2mcp', version: SERVER_VERSION },
-        { instructions: REMOTE_INSTRUCTIONS, extensions: [skills] },
+        { instructions: REMOTE_INSTRUCTIONS, extensions: skills ? [skills] : [] },
       );
       registerRemoteProfile(asLegacyServer(server), { scope });
       return server;
